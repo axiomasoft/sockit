@@ -61,6 +61,7 @@ final readonly class PostFeed
         $surface = $this->app->make(Operations::class)->surface($handle);
         $surfaceDigest = hash('sha256', CanonicalJson::encode($handle->surface->toWire()));
         $utc = new \DateTimeZone('UTC');
+        $now = new \DateTimeImmutable('now');
         $items = [];
         $scanned = 0;
         $exhausted = false;
@@ -97,10 +98,10 @@ final readonly class PostFeed
                     $position = ['time' => new \DateTimeImmutable($store->text($candidate, 'published_at'), $utc)->format('Y-m-d H:i:s.u'), 'id' => $id];
                     $scanned++;
                     $verdict = $verdicts[$id] ?? null;
-                    if ($verdict === null || ! $this->fresh($verdict)) {
+                    if ($verdict === null || ! $this->fresh($verdict, $now)) {
                         continue;
                     }
-                    $view = $this->hydrate($handle, $store, new ResourceRef(panel: $handle->surface->panel, kind: ResourceKind::Post, id: $id), $position, $query);
+                    $view = $this->hydrate($handle, $store, new ResourceRef(panel: $handle->surface->panel, kind: ResourceKind::Post, id: $id), $position, $query, $utc);
                     if ($view !== null) {
                         $items[] = $view;
                     }
@@ -118,7 +119,7 @@ final readonly class PostFeed
                 if ($time === null) {
                     continue;
                 }
-                $current = $this->hydrate($handle, $store, $item->view->resource, ['time' => $time, 'id' => $item->view->resource->id], $query);
+                $current = $this->hydrate($handle, $store, $item->view->resource, ['time' => $time, 'id' => $item->view->resource->id], $query, $utc);
                 if ($current !== null) {
                     $currentItems[] = $current;
                 }
@@ -134,7 +135,7 @@ final readonly class PostFeed
      * A change during hydration restarts current authorization; repeated instability suppresses that candidate.
      *
      * @param array{time:string, id:string} $position */
-    private function hydrate(OperationHandle $handle, PostStore $store, ResourceRef $resource, array $position, FeedQuery $query): ?FeedCandidate
+    private function hydrate(OperationHandle $handle, PostStore $store, ResourceRef $resource, array $position, FeedQuery $query, \DateTimeZone $utc): ?FeedCandidate
     {
         try {
             for ($attempt = 0; $attempt < 2; $attempt++) {
@@ -142,7 +143,7 @@ final readonly class PostFeed
                 $row = $store->readable($handle, $resource, $host);
                 $surface = $this->app->make(Operations::class)->surface($handle);
                 if (($row['author_ref'] ?? null) !== ($query->filters['author'] ?? $row['author_ref'])
-                    || new \DateTimeImmutable($store->text($row, 'published_at'), new \DateTimeZone('UTC'))->format('Y-m-d H:i:s.u') !== $position['time']) {
+                    || new \DateTimeImmutable($store->text($row, 'published_at'), $utc)->format('Y-m-d H:i:s.u') !== $position['time']) {
                     return null;
                 }
                 $view = $store->view($handle, $resource, $row);
@@ -233,8 +234,8 @@ final readonly class PostFeed
         return [$host->generation, $host->privacyRevision->value, $host->lifecycle->value];
     }
 
-    private function fresh(AudienceVerdict $verdict): bool
+    private function fresh(AudienceVerdict $verdict, \DateTimeImmutable $now): bool
     {
-        return $verdict->canRead() && ($verdict->expiresAt === null || $verdict->expiresAt > new \DateTimeImmutable('now'));
+        return $verdict->canRead() && ($verdict->expiresAt === null || $verdict->expiresAt > $now);
     }
 }

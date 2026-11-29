@@ -60,8 +60,15 @@ it('repairs exact active membership aggregates and leaves all historical state b
             return $snapshot;
         };
         $before = $historical();
+        $inserts = 0;
+        $s->connection()->listen(function (QueryExecuted $query) use (&$inserts): void {
+            if (preg_match('/^insert\b/i', $query->sql) === 1 && str_contains($query->sql, 'reaction_counts')) {
+                $inserts++;
+            }
+        });
         foreach ([1, 2] as $run) {
             $s->reactions->rebuild(handle: $s->handle, target: $s->reaction()->target, mode: ReplayMode::ProjectionOnly);
+            expect($inserts)->toBe($run);
             expect($historical())->toBe($before);
             $view = $s->reactions->summary(handle: $s->handle, target: $s->reaction()->target);
             expect($view->counts)->toBe(['like' => 0, 'thanks' => 2])->and($view->ownKinds)->toBe(['thanks']);

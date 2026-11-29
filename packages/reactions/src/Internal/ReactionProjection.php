@@ -47,15 +47,47 @@ final readonly class ReactionProjection
      * @return array<string, ReactionSummary> */
     public function summaryMany(OperationHandle $handle, array $queries): array
     {
-        $candidates = $result = $admissions = [];
+        $result = [];
+        $pending = [];
+        $countIdentities = [];
+        $ownIdentities = [];
         foreach ($queries as $query) {
             try {
-                $candidates[$query->key] = $this->read(handle: $handle, target: $query->target);
+                [$surface, $resolved] = $this->guard(handle: $handle, target: $query->target, action: 'reactions.summary');
+                $built = $this->identities(handle: $handle, target: $query->target);
+                $this->acceptIdentities(stored: $countIdentities, incoming: $built['counts']);
+                $this->acceptIdentities(stored: $ownIdentities, incoming: $built['own']);
+                $pending[$query->key] = ['surface' => $surface, 'resolved' => $resolved, 'order' => $built['order'], 'countDigests' => $built['countDigests'], 'ownDigests' => $built['ownDigests']];
+            } catch (\Throwable) {
+                $result[$query->key] = $this->denied();
+            }
+        }
+        // Guards above decide which targets may be read. One query per table covers all of them.
+        try {
+            $countRows = $this->rowsByDigest(handle: $handle, entity: 'reaction_counts', identities: $countIdentities);
+            $memberRows = $this->rowsByDigest(handle: $handle, entity: 'reactions', identities: $ownIdentities);
+        } catch (\Throwable) {
+            foreach (array_keys($pending) as $key) {
+                $result[$key] = $this->denied();
+            }
+            $pending = [];
+            $countRows = ['rows' => [], 'invalid' => []];
+            $memberRows = ['rows' => [], 'invalid' => []];
+        }
+        $candidates = [];
+        foreach ($queries as $query) {
+            $item = $pending[$query->key] ?? null;
+            if ($item === null) {
+                continue;
+            }
+            try {
+                $candidates[$query->key] = [$this->summaryFrom(item: $item, counts: $countRows, memberships: $memberRows), $item['surface'], $item['resolved']];
             } catch (\Throwable) {
                 $result[$query->key] = $this->denied();
             }
         }
         // No more projection reads after this boundary. Revalidate every candidate before batch output.
+        $admissions = [];
         foreach ($queries as $query) {
             if (! isset($candidates[$query->key])) {
                 continue;
@@ -81,35 +113,87 @@ final readonly class ReactionProjection
         return $ordered;
     }
 
-    /** @return array{ReactionSummary, SurfaceInstance, TargetResolution} */
-    private function read(OperationHandle $handle, TargetRef $target): array
+    /**
+     * @return array{order: list<string>, counts: array<string, ReactionIdentity>, own: array<string, ReactionIdentity>, countDigests: array<string, string>, ownDigests: array<string, string>}
+     */
+    private function identities(OperationHandle $handle, TargetRef $target): array
     {
-        [$surface, $resolved] = $this->guard(handle: $handle, target: $target, action: 'reactions.summary');
-        $kinds = $this->kinds($handle);
+        $order = $this->kinds($handle);
         $counts = [];
-        $countIdentities = $ownIdentities = [];
-        foreach ($kinds as $kind) {
-            $counts[$kind] = 0;
-            $countIdentities[$kind] = new ReactionIdentity(installation: $handle->actor->installation, surface: $handle->surface, target: $target, kind: $kind);
-            $ownIdentities[$kind] = new ReactionIdentity(installation: $handle->actor->installation, surface: $handle->surface, target: $target, kind: $kind, actor: $handle->actor->actor);
+        $own = [];
+        $countDigests = [];
+        $ownDigests = [];
+        foreach ($order as $kind) {
+            $count = new ReactionIdentity(installation: $handle->actor->installation, surface: $handle->surface, target: $target, kind: $kind);
+            $member = new ReactionIdentity(installation: $handle->actor->installation, surface: $handle->surface, target: $target, kind: $kind, actor: $handle->actor->actor);
+            $countDigest = $count->digest();
+            $ownDigest = $member->digest();
+            if (isset($counts[$countDigest]) || isset($own[$ownDigest])) {
+                throw new ReactionException(ProblemCode::PayloadInvalid);
+            }
+            $counts[$countDigest] = $count;
+            $own[$ownDigest] = $member;
+            $countDigests[$kind] = $countDigest;
+            $ownDigests[$kind] = $ownDigest;
         }
-        $countKinds = $this->rowsByDigest(handle: $handle, entity: 'reaction_counts', identities: $countIdentities);
-        foreach ($countKinds as $kind => $row) {
+
+        return ['order' => $order, 'counts' => $counts, 'own' => $own, 'countDigests' => $countDigests, 'ownDigests' => $ownDigests];
+    }
+
+    /** @param array<string, ReactionIdentity> $stored
+     * @param array<string, ReactionIdentity> $incoming */
+    private function acceptIdentities(array &$stored, array $incoming): void
+    {
+        foreach ($incoming as $digest => $identity) {
+            $this->sameIdentity(existing: $stored[$digest] ?? null, identity: $identity);
+            $stored[$digest] = $identity;
+        }
+    }
+
+    private function sameIdentity(?ReactionIdentity $existing, ReactionIdentity $identity): void
+    {
+        if ($existing !== null && $existing->columns() !== $identity->columns()) {
+            throw new ReactionException(ProblemCode::PayloadInvalid);
+        }
+    }
+
+    /**
+     * @param  array{surface: SurfaceInstance, resolved: TargetResolution, order: list<string>, countDigests: array<string, string>, ownDigests: array<string, string>}  $item
+     * @param  array{rows: array<string, \stdClass>, invalid: array<string, true>}  $counts
+     * @param  array{rows: array<string, \stdClass>, invalid: array<string, true>}  $memberships
+     */
+    private function summaryFrom(array $item, array $counts, array $memberships): ReactionSummary
+    {
+        $totals = [];
+        foreach ($item['order'] as $kind) {
+            $digest = $item['countDigests'][$kind];
+            if (isset($counts['invalid'][$digest])) {
+                throw new ReactionException(ProblemCode::PayloadInvalid);
+            }
+            $totals[$kind] = 0;
+            $row = $counts['rows'][$digest] ?? null;
+            if ($row === null) {
+                continue;
+            }
             $count = $row->count;
             if (! is_int($count) || $count < 0) {
                 throw new ReactionException(ProblemCode::PayloadInvalid);
             }
-            $counts[$kind] = $count;
+            $totals[$kind] = $count;
         }
-        $memberships = $this->rowsByDigest(handle: $handle, entity: 'reactions', identities: $ownIdentities);
         $own = [];
-        foreach ($kinds as $kind) {
-            if (isset($memberships[$kind]) && $this->active($memberships[$kind]->active)) {
+        foreach ($item['order'] as $kind) {
+            $digest = $item['ownDigests'][$kind];
+            if (isset($memberships['invalid'][$digest])) {
+                throw new ReactionException(ProblemCode::PayloadInvalid);
+            }
+            $row = $memberships['rows'][$digest] ?? null;
+            if ($row !== null && $this->active($row->active)) {
                 $own[] = $kind;
             }
         }
 
-        return [new ReactionSummary(counts: $counts, ownKinds: $own), $surface, $resolved];
+        return new ReactionSummary(counts: $totals, ownKinds: $own);
     }
 
     private function denied(): ReactionSummary
@@ -188,10 +272,14 @@ final readonly class ReactionProjection
             $authority->recheck(handle: $handle, request: $request, generation: $generation)->requireAllowed();
             $this->targetRows(handle: $handle, target: $target, entity: 'reaction_counts')->delete();
             $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+            $rows = [];
             foreach ($totals as $kind => $count) {
                 $identity = new ReactionIdentity(installation: $handle->actor->installation, surface: $handle->surface, target: $target, kind: $kind);
-                $this->table(handle: $handle, entity: 'reaction_counts')->insert([...$identity->columns(), 'identity_digest' => $identity->digest(),
-                    'id' => Ids::uuid7(), 'count' => $count, 'revision' => 1, 'created_at' => $now, 'updated_at' => $now]);
+                $rows[] = [...$identity->columns(), 'identity_digest' => $identity->digest(),
+                    'id' => Ids::uuid7(), 'count' => $count, 'revision' => 1, 'created_at' => $now, 'updated_at' => $now];
+            }
+            if ($rows !== []) {
+                $this->table(handle: $handle, entity: 'reaction_counts')->insert($rows);
             }
         }, attempts: 1);
     }
@@ -236,34 +324,32 @@ final readonly class ReactionProjection
     }
 
     /**
-     * @param  array<string, ReactionIdentity>  $identities
-     * @return array<string, \stdClass>
+     * @param  array<string, ReactionIdentity>  $identities  Digest to identity. Empty skips the query.
+     * @return array{rows: array<string, \stdClass>, invalid: array<string, true>}
      */
     private function rowsByDigest(OperationHandle $handle, string $entity, array $identities): array
     {
-        $kinds = [];
-        foreach ($identities as $kind => $identity) {
-            $digest = $identity->digest();
-            if (isset($kinds[$digest])) {
-                throw new ReactionException(ProblemCode::PayloadInvalid);
-            }
-            $kinds[$digest] = $kind;
-        }
         $found = [];
-        if ($kinds === []) {
-            return [];
+        $invalid = [];
+        if ($identities === []) {
+            return ['rows' => $found, 'invalid' => $invalid];
         }
-        foreach ($this->table(handle: $handle, entity: $entity)->whereIn('identity_digest', array_keys($kinds))->get() as $row) {
+        foreach ($this->table(handle: $handle, entity: $entity)->whereIn('identity_digest', array_keys($identities))->get() as $row) {
             $digest = $row->identity_digest ?? null;
-            if (! is_string($digest) || ! isset($kinds[$digest]) || isset($found[$kinds[$digest]])) {
+            if (! is_string($digest) || ! isset($identities[$digest]) || isset($found[$digest]) || isset($invalid[$digest])) {
                 throw new ReactionException(ProblemCode::PayloadInvalid);
             }
-            $kind = $kinds[$digest];
-            $identities[$kind]->verify($this->values($row));
-            $found[$kind] = $row;
+            try {
+                $identities[$digest]->verify($this->values($row));
+            } catch (\Throwable) {
+                $invalid[$digest] = true;
+
+                continue;
+            }
+            $found[$digest] = $row;
         }
 
-        return $found;
+        return ['rows' => $found, 'invalid' => $invalid];
     }
 
     private function active(mixed $value): bool

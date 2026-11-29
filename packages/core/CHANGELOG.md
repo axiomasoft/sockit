@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Generation install hashes each staged path once and reuses that name for the later link.
+- Migration history reads each migration file once and checks the digest of those bytes.
+- Generation install reuses directory listings while checking paths, before it writes.
 - Panel and migration planning reuses directory listings and scans each Composer classmap once.
 - Schema compilation and migration history hash each panel id once.
 - An outbox append encodes the envelope once, including the conflict check.

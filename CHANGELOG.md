@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Keep reaction, group, and membership identity columns and digests on the value. Reads and row checks reuse them.
+- Derive each feed cursor key once. A feed page compares audience expiry against one clock.
+- Load every admitted target in a reaction summary batch with one count query and one membership query. Guards still run per target before the read and again before output. Rebuilt counters are inserted together.
+- Read each migration file once while checking its digest and embedded snapshot.
+- Reuse directory listings while checking a generation plan, before installation writes any file.
+- Parse feed candidate timestamps with the UTC zone computed for that page.
 - Reuse one directory listing while planning a panel or migration, and scan each Composer classmap once when checking generated class names.
 - Hash a panel id once per schema compile and once per migration history read.
 - Encode an outbox envelope once when the append hits an existing event.

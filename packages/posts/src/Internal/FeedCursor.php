@@ -13,17 +13,27 @@ use SocKit\Support\CanonicalJson;
 #[Internal]
 final readonly class FeedCursor
 {
+    /** @var array<string, array{encrypt: string, mac: string}> */
+    private array $derived;
+
     /** @param array<string, string> $keys */
     public function __construct(private array $keys, private string $active, private int $ttl)
     {
         if ($ttl < 1 || $ttl > 86400 || ! isset($keys[$active]) || count($keys) > 8) {
             throw new PostException(ProblemCode::ConfigurationInvalid);
         }
+        $derived = [];
         foreach ($keys as $id => $key) {
-            if (! preg_match('/^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/D', $id) || strlen(base64_decode($key, true) ?: '') !== 32) {
+            $raw = base64_decode($key, true);
+            if (! preg_match('/^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/D', $id) || ! is_string($raw) || strlen($raw) !== 32) {
                 throw new PostException(ProblemCode::ConfigurationInvalid);
             }
+            $derived[$id] = [
+                'encrypt' => hash_hkdf('sha256', $raw, 32, 'sockit.posts.feed.encrypt'),
+                'mac' => hash_hkdf('sha256', $raw, 32, 'sockit.posts.feed.mac'),
+            ];
         }
+        $this->derived = $derived;
     }
 
     /** @param array<string, mixed> $context
@@ -85,7 +95,11 @@ final readonly class FeedCursor
 
     private function key(string $id, string $purpose): string
     {
-        return hash_hkdf('sha256', base64_decode($this->keys[$id], true) ?: throw new PostException(ProblemCode::ConfigurationInvalid), 32, 'sockit.posts.feed.'.$purpose);
+        if ($purpose !== 'encrypt' && $purpose !== 'mac') {
+            throw new PostException(ProblemCode::ConfigurationInvalid);
+        }
+
+        return $this->derived[$id][$purpose];
     }
 
     private function base64(string $bytes): string

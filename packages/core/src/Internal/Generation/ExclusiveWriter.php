@@ -23,12 +23,15 @@ final readonly class ExclusiveWriter
         $recovery = [];
         try {
             GenerationFailure::require(valid: flock($lock, LOCK_EX), rule: 'GENERATION_LOCK_FAILED');
+            $listings = [];
+            $names = [];
             foreach (array_keys($plan->sources) as $path) {
-                GenerationPaths::check(root: $plan->root, relative: $path);
+                GenerationPaths::check(root: $plan->root, relative: $path, listings: $listings);
+                $names[$path] = $stage.'/'.hash('sha256', $path).'.php';
             }
             $this->directory(root: $plan->root, relative: $stage, directories: $staged);
             foreach ($plan->sources as $path => $source) {
-                $temporary = $stage.'/'.hash('sha256', $path).'.php';
+                $temporary = $names[$path];
                 $absolute = GenerationPaths::check(root: $plan->root, relative: $temporary);
                 $stream = @fopen($absolute, 'x');
                 GenerationFailure::require(valid: $stream !== false, rule: 'GENERATION_STAGE_FAILED');
@@ -48,7 +51,7 @@ final readonly class ExclusiveWriter
                 ($this->observe)?->__invoke('before_install', $path);
                 // Recheck after the seam; link itself still arbitrates a competing final-file create.
                 GenerationPaths::check(root: $plan->root, relative: $path);
-                $temporary = $stage.'/'.hash('sha256', $path).'.php';
+                $temporary = $names[$path];
                 GenerationFailure::require(valid: self::identity($plan->root.'/'.$temporary) === $staged[$temporary], rule: 'GENERATION_STAGE_CHANGED');
                 // Pin the destination directory as the process cwd while linking by basename.
                 // A later parent symlink replacement cannot redirect the write outside the root.

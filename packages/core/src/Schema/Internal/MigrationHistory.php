@@ -42,10 +42,14 @@ final class MigrationHistory
                 $migrationsChecked = true;
             }
             $file = $root.'/database/migrations/'.$name.'.php';
-            GenerationFailure::require(valid: ! is_link($file) && is_file($file) && hash_file('sha256', $file) === ($record['migration_sha256'] ?? null), rule: 'MIGRATION_FILE_TAMPERED');
-            $snapshot = self::snapshot((string) file_get_contents($file));
-            GenerationFailure::require(valid: SchemaValues::json($record['schema'] ?? null) === SchemaValues::json($snapshot['schema'])
-                && SchemaValues::json($record['physical'] ?? null) === SchemaValues::json($snapshot['physical'])
+            GenerationFailure::require(valid: ! is_link($file) && is_file($file), rule: 'MIGRATION_FILE_TAMPERED');
+            $source = file_get_contents($file);
+            GenerationFailure::require(valid: is_string($source) && hash('sha256', $source) === ($record['migration_sha256'] ?? null), rule: 'MIGRATION_FILE_TAMPERED');
+            $snapshot = self::snapshot($source);
+            $snapshotSchema = SchemaValues::json($snapshot['schema']);
+            $snapshotPhysical = SchemaValues::json($snapshot['physical']);
+            GenerationFailure::require(valid: SchemaValues::json($record['schema'] ?? null) === $snapshotSchema
+                && SchemaValues::json($record['physical'] ?? null) === $snapshotPhysical
                 && ($record['snapshot_digest'] ?? null) === hash('sha256', SchemaValues::json($snapshot)), rule: 'MIGRATION_HISTORY_TAMPERED');
             $schema = self::schema(SchemaValues::map($record['schema']));
             if ($chain !== []) {

@@ -12,22 +12,29 @@ use SocKit\Support\Exceptions\InvalidPayloadException;
 #[Internal]
 final readonly class MemberIdentity
 {
-    public function __construct(private string $groupId, private ActorRef $actor)
+    /** @var array<string, string> */
+    private array $columnMap;
+
+    private string $digestValue;
+
+    public function __construct(string $groupId, ActorRef $actor)
     {
         if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/D', $groupId) !== 1) {
             throw new InvalidPayloadException('Invalid group UUIDv7');
         }
+        $this->columnMap = ['group_id' => $groupId, 'actor_ref' => $actor->toWire()];
+        $this->digestValue = hash('sha256', $actor->toWire());
     }
 
     /** @return array<string, string> */
     public function columns(): array
     {
-        return ['group_id' => $this->groupId, 'actor_ref' => $this->actor->toWire()];
+        return $this->columnMap;
     }
 
     public function digest(): string
     {
-        return hash('sha256', $this->actor->toWire());
+        return $this->digestValue;
     }
 
     /** Required even when the unique digest matches; a collision must fail closed.

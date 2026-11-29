@@ -13,19 +13,29 @@ use SocKit\Surfaces\Data\SurfaceRef;
 #[Internal]
 final readonly class GroupIdentity
 {
-    public function __construct(private InstallationRef $installation, private SurfaceRef $surface) {}
+    /** @var array<string, string|int> */
+    private array $columnMap;
+
+    private string $digestValue;
+
+    public function __construct(InstallationRef $installation, SurfaceRef $surface)
+    {
+        $columns = ['installation' => $installation->id, 'panel' => $surface->panel->value,
+            'surface_kind' => $surface->kind->value, 'host_type' => $surface->host->type,
+            'host_key' => $surface->host->value, 'surface_incarnation' => $surface->incarnation->value];
+        $this->columnMap = $columns;
+        $this->digestValue = hash('sha256', json_encode($columns, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+    }
 
     /** @return array<string, string|int> */
     public function columns(): array
     {
-        return ['installation' => $this->installation->id, 'panel' => $this->surface->panel->value,
-            'surface_kind' => $this->surface->kind->value, 'host_type' => $this->surface->host->type,
-            'host_key' => $this->surface->host->value, 'surface_incarnation' => $this->surface->incarnation->value];
+        return $this->columnMap;
     }
 
     public function digest(): string
     {
-        return hash('sha256', json_encode($this->columns(), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        return $this->digestValue;
     }
 
     /** Required after digest lookup or unique-conflict recovery, before disclosing or mutating state.

@@ -1,2 +1,10 @@
-providers:
-  - SocKit\SocKitServiceProvider
+# PHPStan boots Testbench without tests/TestCase.php. The kernel plugin
+# accepts PostgreSQL only, and this placeholder is never opened.
+laravel: '@testbench'
+env:
+  DB_CONNECTION: pgsql
+  DB_HOST: 127.0.0.1
+  DB_PORT: '1'
+  DB_DATABASE: sockit_boot_test
+  DB_USERNAME: sockit
+  DB_PASSWORD: sockit

@@ -15,31 +15,37 @@ use SocKit\Surfaces\Data\TargetRef;
 #[Internal]
 final readonly class ReactionIdentity
 {
-    public function __construct(private InstallationRef $installation, private SurfaceRef $surface, private TargetRef $target, private string $kind, private ?ActorRef $actor = null)
+    /** @var array<string, string|int> */
+    private array $columnMap;
+
+    private string $digestValue;
+
+    public function __construct(InstallationRef $installation, SurfaceRef $surface, TargetRef $target, string $kind, private ?ActorRef $actor = null)
     {
         if (preg_match('/^[a-z][a-z0-9_-]{0,31}$/D', $kind) !== 1) {
             throw new InvalidPayloadException('Invalid reaction kind');
         }
+        $columns = ['installation' => $installation->id, 'panel' => $surface->panel->value,
+            'surface_kind' => $surface->kind->value, 'host_type' => $surface->host->type, 'host_key' => $surface->host->value,
+            'surface_incarnation' => $surface->incarnation->value, 'target_type' => $target->host->type,
+            'target_key' => $target->host->value, 'target_incarnation' => $target->incarnation->value, 'reaction_kind' => $kind];
+        if ($actor !== null) {
+            $columns['actor_ref'] = $actor->toWire();
+        }
+        $this->columnMap = $columns;
+        $this->digestValue = hash('sha256', json_encode($columns, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 
     /** Count identity omits actor; membership identity requires it.
      * @return array<string, string|int> */
     public function columns(): array
     {
-        $columns = ['installation' => $this->installation->id, 'panel' => $this->surface->panel->value,
-            'surface_kind' => $this->surface->kind->value, 'host_type' => $this->surface->host->type, 'host_key' => $this->surface->host->value,
-            'surface_incarnation' => $this->surface->incarnation->value, 'target_type' => $this->target->host->type,
-            'target_key' => $this->target->host->value, 'target_incarnation' => $this->target->incarnation->value, 'reaction_kind' => $this->kind];
-        if ($this->actor !== null) {
-            $columns['actor_ref'] = $this->actor->toWire();
-        }
-
-        return $columns;
+        return $this->columnMap;
     }
 
     public function digest(): string
     {
-        return hash('sha256', json_encode($this->columns(), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        return $this->digestValue;
     }
 
     /** Use after SELECT (including unique-conflict recovery), before reading/updating an existing row.

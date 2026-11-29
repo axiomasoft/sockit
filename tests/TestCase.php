@@ -13,4 +13,23 @@ abstract class TestCase extends Orchestra
     {
         return [SocKitServiceProvider::class];
     }
+
+    /** The kernel plugin accepts PostgreSQL only. Testbench's sqlite default
+     * otherwise rejects every feature test during boot, before the test can
+     * choose an owner connection. Nothing opens this placeholder. */
+    protected function defineEnvironment($app): void
+    {
+        $app['config']->set('database.default', 'sockit');
+        $app['config']->set('database.connections.sockit', [
+            'driver' => 'pgsql',
+            'host' => '127.0.0.1',
+            'port' => 1,
+            'database' => 'sockit_boot_test',
+            'username' => 'sockit',
+            'password' => 'sockit',
+            'charset' => 'utf8',
+            'prefix' => '',
+            'schema' => 'public',
+        ]);
+    }
 }

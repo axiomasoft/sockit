@@ -29,7 +29,16 @@ it('returns only exact target counts and the trusted viewers own active kinds', 
         expect($s->execute($s->command(key: 'reaction.other.0001'))->isSuccess())->toBeTrue();
         $view = $s->reactions->summary(handle: $s->handle, target: $s->reaction()->target);
         expect($view->problem)->toBeNull()->and($view->counts)->toBe(['like' => 1, 'thanks' => 1])->and($view->ownKinds)->toBe(['like']);
+        $projectionQueries = 0;
+        $s->connection()->listen(function (QueryExecuted $query) use (&$projectionQueries): void {
+            if (str_contains($query->sql, '"driver_a_reaction_counts"') || str_contains($query->sql, '"driver_a_reactions"')) {
+                $projectionQueries++;
+            }
+        });
         $batch = $s->reactions->summaryMany(handle: $s->handle, queries: [new ReactionQuery(key: 'article42', target: $s->reaction()->target), new ReactionQuery(key: 'article43', target: $s->reaction(target: '43')->target)]);
+        expect($projectionQueries)->toBe(2);
+        $repeated = $s->reactions->summaryMany(handle: $s->handle, queries: [new ReactionQuery(key: 'first', target: $s->reaction()->target), new ReactionQuery(key: 'second', target: $s->reaction()->target)]);
+        expect($projectionQueries)->toBe(4)->and($repeated['first'])->toEqual($view)->and($repeated['second'])->toEqual($view);
         expect($batch['article42'])->toEqual($view)->and($batch['article43'])->toEqual($s->reactions->summary(handle: $s->handle, target: $s->reaction(target: '43')->target));
         expect($batch['article43']->counts)->toBe(['like' => 0, 'thanks' => 0])->and($batch['article43']->ownKinds)->toBe([]);
         $s->fake->surfaces->allow(viewer: $other, surface: RuntimeScenario::surface('acme.b'));

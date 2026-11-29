@@ -19,6 +19,8 @@ PostgreSQL checks need Docker:
 composer test:pg
 ```
 
+Feature tests and PHPStan boot the kernel. The kernel plugin accepts only the `pgsql` driver, so `tests/TestCase.php` and `testbench.yaml` point the default connection at an unopened PostgreSQL placeholder. A SQLite test names its own connection, as `tests/Feature/Schema/SqlitePanelModelTest.php` does. Do not point the default connection back at SQLite: boot fails before the test body runs.
+
 Do not pass extra arguments to `composer test` or `composer test:pg` when you want the full curated suites. Any argument replaces the file list in `bin/test` and `bin/test-pg`. To run one file, call Pest directly:
 
 ```sh

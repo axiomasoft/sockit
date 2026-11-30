@@ -8,9 +8,8 @@ use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\ConnectionResolverInterface;
 use Packman\Attributes\Internal;
 use SocKit\Operations\Contracts\OutboxResourceGuard;
-use SocKit\Operations\Data\EventEnvelope;
-use SocKit\Operations\Data\OperationHandle;
-use SocKit\Support\Data\ResourceRef;
+use SocKit\Operations\Data\OutboxRecord;
+use SocKit\Operations\Data\ResourceContext;
 use SocKit\Support\Enums\ResourceKind;
 
 #[Internal]
@@ -18,9 +17,12 @@ final readonly class ReactionOutboxGuard implements OutboxResourceGuard
 {
     public function __construct(private Application $app) {}
 
-    public function allows(OperationHandle $handle, EventEnvelope $event, string $key, ResourceRef $resource): bool
+    public function allows(OutboxRecord $record, ResourceContext $current): bool
     {
-        if ($resource->kind !== ResourceKind::Reaction || ! $resource->panel->equals($handle->surface->panel)) {
+        $handle = $current->handle;
+        $event = $record->event;
+        $resource = $record->resource;
+        if ($resource->kind !== ResourceKind::Reaction || ! $resource->panel->equals($handle->surface->panel) || $event->target === null) {
             return false;
         }
         $storage = $handle->panel->storage;
@@ -28,8 +30,7 @@ final readonly class ReactionOutboxGuard implements OutboxResourceGuard
             return false;
         }
         $table = ($storage->schema === null ? '' : $storage->schema.'.').$storage->tables['reactions'];
-
-        return $this->app->make(ConnectionResolverInterface::class)
+        $row = $this->app->make(ConnectionResolverInterface::class)
             ->connection($storage->connection)
             ->table($table)
             ->where([
@@ -41,6 +42,20 @@ final readonly class ReactionOutboxGuard implements OutboxResourceGuard
                 'host_key' => $handle->surface->host->value,
                 'surface_incarnation' => $handle->surface->incarnation->value,
             ])
-            ->exists();
+            ->first(['target_type', 'target_key', 'target_incarnation', 'revision', 'active']);
+        if ($row === null) {
+            return false;
+        }
+        if (($row->target_type ?? null) !== $event->target->host->type
+            || ($row->target_key ?? null) !== $event->target->host->value
+            || ($row->target_incarnation ?? null) !== $event->target->incarnation->value
+            || ($row->revision ?? null) !== $event->sourceRevision->value) {
+            return false;
+        }
+        if (in_array($event->eventType, ['reactions.added', 'reactions.removed'], true)) {
+            return (bool) ($row->active ?? false) === ($event->eventType === 'reactions.added');
+        }
+
+        return true;
     }
 }

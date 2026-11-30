@@ -7,9 +7,8 @@ namespace SocKit\Groups\Internal;
 use Illuminate\Contracts\Foundation\Application;
 use Packman\Attributes\Internal;
 use SocKit\Operations\Contracts\OutboxResourceGuard;
-use SocKit\Operations\Data\EventEnvelope;
-use SocKit\Operations\Data\OperationHandle;
-use SocKit\Support\Data\ResourceRef;
+use SocKit\Operations\Data\OutboxRecord;
+use SocKit\Operations\Data\ResourceContext;
 use SocKit\Support\Enums\ResourceKind;
 
 #[Internal]
@@ -17,8 +16,11 @@ final readonly class GroupOutboxGuard implements OutboxResourceGuard
 {
     public function __construct(private Application $app) {}
 
-    public function allows(OperationHandle $handle, EventEnvelope $event, string $key, ResourceRef $resource): bool
+    public function allows(OutboxRecord $record, ResourceContext $current): bool
     {
+        $handle = $current->handle;
+        $event = $record->event;
+        $resource = $record->resource;
         if ($resource->kind !== ResourceKind::Group || ! $resource->panel->equals($handle->surface->panel)) {
             return false;
         }
@@ -27,11 +29,16 @@ final readonly class GroupOutboxGuard implements OutboxResourceGuard
         }
         $store = new GroupStore($this->app);
         $identity = new GroupIdentity($handle->actor->installation, $handle->surface);
-
-        return $store->table($handle)
+        $row = $store->table($handle)
             ->where('id', $resource->id)
             ->where($identity->columns())
             ->where('surface_digest', $identity->digest())
-            ->exists();
+            ->first(['revision']);
+        if ($row === null) {
+            return false;
+        }
+        $revision = $row->revision ?? null;
+
+        return $revision === $event->sourceRevision->value && $revision === $event->privacyRevision->value;
     }
 }

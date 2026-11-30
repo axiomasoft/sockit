@@ -16,10 +16,13 @@ it('normalizes nested defaults without widening the default floor', function ():
         ->and($config->rlsMode)->toBe('disabled');
 });
 
-it('normalizes rls_mode=enforced and rejects invalid storage.rls_mode values', function (): void {
-    $config = SocKitConfig::fromRepository(new Repository(['sockit' => ['storage' => ['rls_mode' => 'enforced']]]));
-    expect($config->rlsMode)->toBe('enforced');
+it('normalizes rls_mode=enforced and rls_role and rejects invalid storage values', function (): void {
+    $config = SocKitConfig::fromRepository(new Repository(['sockit' => ['storage' => ['rls_mode' => 'enforced', 'rls_role' => 'sockit_runtime']]]));
+    expect($config->rlsMode)->toBe('enforced')
+        ->and($config->rlsRole)->toBe('sockit_runtime');
     expect(fn () => SocKitConfig::fromRepository(new Repository(['sockit' => ['storage' => ['rls_mode' => 'permissive']]])))
+        ->toThrow(InvalidConfigurationException::class);
+    expect(fn () => SocKitConfig::fromRepository(new Repository(['sockit' => ['storage' => ['rls_role' => '   ']]])))
         ->toThrow(InvalidConfigurationException::class);
 });
 

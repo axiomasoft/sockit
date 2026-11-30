@@ -6,9 +6,9 @@
   "input": {
     "kind": "surface",
     "value": {
-      "panel": "edufy.community",
-      "kind": "edufy.class-feed",
-      "host": "edufy.class:42",
+      "panel": "acme.community",
+      "kind": "acme.class-feed",
+      "host": "acme.class:42",
       "incarnation": 1
     }
   },

@@ -3,9 +3,9 @@
 declare(strict_types=1);
 
 use Illuminate\Filesystem\Filesystem;
+use SocKit\Tests\Fixtures\Surfaces\AcmeClassFeedSurface;
 use SocKit\Tests\Fixtures\Surfaces\CrmTaskDiscussionSurface;
 use SocKit\Tests\Fixtures\Surfaces\CrmTeamArticleSurface;
-use SocKit\Tests\Fixtures\Surfaces\EdufyClassFeedSurface;
 use SocKit\Tests\Unit\Audience\Support\Scenario;
 use Symfony\Component\Process\Process;
 
@@ -25,11 +25,11 @@ return \Illuminate\Foundation\Application::configure(basePath: __DIR__.'/..')
     ])->create();
 PHPFILE;
     $files->put(path: $root.'/bootstrap/app.php', contents: $bootstrap);
-    $config = ['privacy' => ['floor' => Scenario::floorWire()], 'surfaces' => $enabled ? [EdufyClassFeedSurface::class, CrmTaskDiscussionSurface::class, CrmTeamArticleSurface::class] : [], 'modules' => ['enabled' => ['social.posts', 'social.reactions']]];
+    $config = ['privacy' => ['floor' => Scenario::floorWire()], 'surfaces' => $enabled ? [AcmeClassFeedSurface::class, CrmTaskDiscussionSurface::class, CrmTeamArticleSurface::class] : [], 'modules' => ['enabled' => ['social.posts', 'social.reactions']]];
     $files->put(path: $root.'/config/sockit.php', contents: '<?php return '.var_export($config, true).';');
     $console = dirname(__DIR__, 2).'/Fixtures/Surfaces/console.php';
     $run = static function (string $command) use ($root, $console): string {
-        $process = new Process([PHP_BINARY, $console, $root, $command], env: ['APP_ENV' => 'testing', 'APP_CONFIG_CACHE' => $root.'/bootstrap/cache/config.php']);
+        $process = new Process([PHP_BINARY, $console, $root, $command], env: ['APP_ENV' => 'testing', 'DB_CONNECTION' => 'pgsql', 'APP_CONFIG_CACHE' => $root.'/bootstrap/cache/config.php']);
         $process->mustRun();
 
         return $process->getOutput();
@@ -46,8 +46,8 @@ PHPFILE;
             ->and($snapshot['panels'])->toHaveCount(3);
         if ($enabled) {
             $surfaces = Scenario::object($snapshot['surfaces']);
-            $edufy = Scenario::object($surfaces['edufy.community/edufy.class-feed']);
-            expect($edufy['features'])->toBe(['posts', 'reactions'])->and($edufy['contourLevel'])->toBe('class');
+            $acme = Scenario::object($surfaces['acme.community/acme.class-feed']);
+            expect($acme['features'])->toBe(['posts', 'reactions'])->and($acme['contourLevel'])->toBe('class');
         }
     } finally {
         $files->deleteDirectory($root);

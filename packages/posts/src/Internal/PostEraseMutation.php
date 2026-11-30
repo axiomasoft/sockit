@@ -17,6 +17,7 @@ use SocKit\Operations\Data\MutationEvent;
 use SocKit\Operations\Data\MutationRequest;
 use SocKit\Operations\Data\MutationSnapshot;
 use SocKit\Operations\Data\OperationHandle;
+use SocKit\Support\Data\ActorRef;
 use SocKit\Support\Data\ResourceRef;
 use SocKit\Support\Data\Revision;
 use SocKit\Support\Ids;
@@ -50,6 +51,10 @@ final class PostEraseMutation implements OwnerMutation
         $store->outside($handle);
         $actor = $handle->actor->actor ?? throw new PostException(ProblemCode::AuthenticationRequired);
         $row = $store->retained(handle: $handle, resource: $this->resource, allowDeleted: true);
+        $author = ActorRef::fromWire($store->text($row, 'author_ref'));
+        if (! $author->equals($actor)) {
+            throw new PostException(ProblemCode::AuthorizationDenied);
+        }
         $this->prepared = $row;
 
         return new MutationRequest(
@@ -57,7 +62,7 @@ final class PostEraseMutation implements OwnerMutation
             subject: new AudienceSubject(
                 key: 'posts.owner',
                 spec: AudienceSpec::direct($actor),
-                author: null,
+                author: $author,
                 surface: $handle->surface,
                 installation: $handle->actor->installation,
             ),
@@ -65,6 +70,7 @@ final class PostEraseMutation implements OwnerMutation
             safety: AuthorizationDecision::allow('posts.explicit_erase'),
             generation: 'posts.erase.v1',
             target: $store->host($handle),
+            resource: $this->resource,
         );
     }
 
@@ -73,6 +79,10 @@ final class PostEraseMutation implements OwnerMutation
         $this->requireTransaction($handle);
         $store = new PostStore($this->app);
         $row = $store->retained(handle: $handle, resource: $this->resource, lock: true, allowDeleted: true);
+        $actor = $handle->actor->actor ?? throw new PostException(ProblemCode::AuthenticationRequired);
+        if ($store->text($row, 'author_ref') !== $actor->toWire()) {
+            throw new PostException(ProblemCode::AuthorizationDenied);
+        }
         if ($this->prepared === null || $store->integer($row, 'revision') !== $store->integer($this->prepared, 'revision')) {
             throw new PostException(ProblemCode::RevisionConflict);
         }

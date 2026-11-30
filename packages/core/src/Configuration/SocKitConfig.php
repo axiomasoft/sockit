@@ -37,7 +37,7 @@ use SocKit\Surfaces\SurfaceProvider;
 #[Api(since: '1.0')]
 final readonly class SocKitConfig implements OptionsFactory
 {
-    public function __construct(public IdsConfig $ids, public PanelsConfig $panels, public SurfacesConfig $surfaces, public ModulesConfig $modules, public ResolversConfig $resolvers, public PrivacyConfig $privacy, public EventsConfig $events = new EventsConfig, public string $rlsMode = 'disabled') {}
+    public function __construct(public IdsConfig $ids, public PanelsConfig $panels, public SurfacesConfig $surfaces, public ModulesConfig $modules, public ResolversConfig $resolvers, public PrivacyConfig $privacy, public EventsConfig $events = new EventsConfig, public string $rlsMode = 'disabled', public ?string $rlsRole = null) {}
 
     public static function fromRepository(Repository $repository): self
     {
@@ -96,6 +96,8 @@ final readonly class SocKitConfig implements OptionsFactory
         $storage = self::map(value: $data['storage'], key: 'sockit.storage');
         $rlsMode = $storage['rls_mode'] ?? 'disabled';
         self::requireRule(valid: in_array($rlsMode, ['disabled', 'enforced'], true), key: 'sockit.storage.rls_mode', rule: 'STORAGE_RLS_MODE_INVALID');
+        $rlsRole = $storage['rls_role'] ?? null;
+        self::requireRule(valid: $rlsRole === null || (is_string($rlsRole) && trim($rlsRole) !== ''), key: 'sockit.storage.rls_role', rule: 'STORAGE_RLS_ROLE_INVALID');
         $floor = self::map(value: $privacy['floor'], key: 'sockit.privacy.floor');
         $scopes = self::strings(value: $floor['allowed_scopes'], key: 'sockit.privacy.floor.allowed_scopes');
         $allowed = array_map(fn (string $scope): Scope => self::scope(value: $scope, key: 'allowed_scopes'), $scopes);
@@ -111,7 +113,7 @@ final readonly class SocKitConfig implements OptionsFactory
         }
 
         return new self(ids: new IdsConfig($ids['strategy']), panels: new PanelsConfig($panels), surfaces: new SurfacesConfig($surfaces), modules: new ModulesConfig(enabled: $enabled, settings: $moduleSettings),
-            resolvers: new ResolversConfig(tenant: $classes['tenant'], actor: $classes['actor'], contour: $classes['contour'], audience: $classes['audience'], authorizer: $classes['authorizer'], groups: $classes['groups'], surfacePolicy: $classes['surface_policy'], targets: $classes['targets'], outboxResourceGuard: $outboxResourceGuard), privacy: new PrivacyConfig($privacyFloor), events: $eventConfig, rlsMode: $rlsMode);
+            resolvers: new ResolversConfig(tenant: $classes['tenant'], actor: $classes['actor'], contour: $classes['contour'], audience: $classes['audience'], authorizer: $classes['authorizer'], groups: $classes['groups'], surfacePolicy: $classes['surface_policy'], targets: $classes['targets'], outboxResourceGuard: $outboxResourceGuard), privacy: new PrivacyConfig($privacyFloor), events: $eventConfig, rlsMode: $rlsMode, rlsRole: $rlsRole);
     }
 
     /** Normalize known configuration maps, preserving defaults for empty map overrides.
@@ -142,6 +144,8 @@ final readonly class SocKitConfig implements OptionsFactory
         $data['privacy'] = ['floor' => array_replace($baseFloor, $floor)];
         $storage = self::map(value: $data['storage'], key: 'sockit.storage');
         self::requireRule(valid: in_array($storage['rls_mode'] ?? 'disabled', ['disabled', 'enforced'], true), key: 'sockit.storage.rls_mode', rule: 'STORAGE_RLS_MODE_INVALID');
+        $rlsRole = $storage['rls_role'] ?? null;
+        self::requireRule(valid: $rlsRole === null || (is_string($rlsRole) && trim($rlsRole) !== ''), key: 'sockit.storage.rls_role', rule: 'STORAGE_RLS_ROLE_INVALID');
         try {
             StoragePreflight::validateDeployments($storage['deployments']);
         } catch (InvalidSchemaException $error) {

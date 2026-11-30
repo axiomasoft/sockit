@@ -24,7 +24,8 @@ use SocKit\Operations\Contracts\OutboxResourceGuard;
 use SocKit\Operations\Data\CommandEnvelope;
 use SocKit\Operations\Data\DeliveryResult;
 use SocKit\Operations\Data\EventEnvelope;
-use SocKit\Operations\Data\OperationHandle;
+use SocKit\Operations\Data\OutboxRecord;
+use SocKit\Operations\Data\ResourceContext;
 use SocKit\Operations\Enums\ReplayMode;
 use SocKit\Operations\Internal\Outbox\OutboxStore;
 use SocKit\Operations\Internal\Storage\OwnerStorage;
@@ -35,6 +36,7 @@ use SocKit\Panels\Panel;
 use SocKit\Panels\PanelDefinitions;
 use SocKit\Panels\PanelProvider;
 use SocKit\Posts\Data\PostCommand;
+use SocKit\Posts\Data\PostTransition;
 use SocKit\Posts\Posts;
 use SocKit\Posts\PostsServiceProvider;
 use SocKit\Reactions\Data\ReactionCommand;
@@ -182,6 +184,9 @@ it('relays posts.*, groups.*, and reactions.* events without quarantine and reje
         ));
         expect($postRes->isPublished())->toBeTrue();
         $postRef = $postRes->operation->resource ?? throw new RuntimeException('missing post ref');
+        $firstPostDeliveries = $relay->poll($handle);
+        expect($firstPostDeliveries)->toHaveCount(1)
+            ->and($firstPostDeliveries[0]->isSuccess())->toBeTrue();
 
         $postEdit = new PostCommand(surface: $surface, body: 'Outbox post edited', audience: $postCreate->audience, publish: true, resource: $postRef);
         expect($posts->edit($handle, $postEdit, new CommandEnvelope(
@@ -199,18 +204,21 @@ it('relays posts.*, groups.*, and reactions.* events without quarantine and reje
             digest: $groups->digest($handle, $groupCmd),
         ));
         expect($groupRes->isSuccess())->toBeTrue();
+        $groupRef = $groupRes->resource ?? throw new RuntimeException('missing group ref');
 
         $reactions = $app->make(Reactions::class);
         $reactionTarget = new TargetRef(host: new HostEntityRef('article', '42'), incarnation: new Incarnation(1));
         $reactionCmd = new ReactionCommand(surface: $surface, target: $reactionTarget, kind: 'like');
-        expect($reactions->add($handle, $reactionCmd, new CommandEnvelope(
+        $reactionRes = $reactions->add($handle, $reactionCmd, new CommandEnvelope(
             key: new CommandKey('outbox.reaction.add.0001'),
             namespace: new CommandNamespace($handle->actor->installation, $surface->panel, 'host.client', 'reactions.add'),
             digest: $reactions->digest($handle, $reactionCmd, 'add'),
-        ))->isSuccess())->toBeTrue();
+        ));
+        expect($reactionRes->isSuccess())->toBeTrue();
+        $reactionRef = $reactionRes->resource ?? throw new RuntimeException('missing reaction ref');
 
         $results = $relay->poll($handle);
-        expect($results)->toHaveCount(4);
+        expect($results)->toHaveCount(3);
         foreach ($results as $delivery) {
             expect($delivery->status)->toBe('confirmed', json_encode($results, JSON_THROW_ON_ERROR))
                 ->and($delivery->isSuccess())->toBeTrue();
@@ -221,7 +229,89 @@ it('relays posts.*, groups.*, and reactions.* events without quarantine and reje
         $forgedRef = new ResourceRef(panel: $surface->panel, kind: ResourceKind::Post, id: Ids::uuid7());
         $ownerConn = $app->make(OwnerStorage::class)->forHandle($handle);
         $outboxStore = new OutboxStore(owner: $ownerConn, config: $app->make(SocKitConfig::class)->events);
-        $ownerConn->transaction(function () use ($outboxStore, $handle, $actor, $forgedRef): void {
+        $appendPostEvent = static function (string $type, ResourceRef $ref, int $rev, int $privRev, AudienceSpec $spec) use ($ownerConn, $outboxStore, $handle): void {
+            $ownerConn->transaction(function () use ($outboxStore, $handle, $type, $ref, $rev, $privRev, $spec): void {
+                $outboxStore->append(
+                    event: new EventEnvelope(
+                        eventId: Ids::uuid7(),
+                        sourceInstallation: $handle->actor->installation,
+                        panel: $handle->surface->panel,
+                        sourceGeneration: '1',
+                        surface: $handle->surface,
+                        sourceRevision: new Revision($rev),
+                        privacyRevision: new Revision($privRev),
+                        eventType: $type,
+                        occurredAt: new DateTimeImmutable('now', new DateTimeZone('UTC')),
+                        payload: ['post' => $ref],
+                        audience: $spec,
+                    ),
+                    consumers: ['acme.inbox'],
+                );
+            });
+        };
+        $actorSpec = AudienceSpec::direct($actor->actor ?? throw new RuntimeException('missing'));
+        $appendPostEvent('posts.published', $forgedRef, 1, 1, $actorSpec);
+
+        $forgedResults = $relay->poll($handle);
+        expect($forgedResults)->toHaveCount(1)
+            ->and($forgedResults[0]->status)->toBe('quarantine')
+            ->and($forgedResults[0]->problem)->toBe(ProblemCode::ContentHidden);
+
+        // Stale revision event for an edited post (rev 1 event when post is now at rev 2) is quarantined.
+        $appendPostEvent('posts.published', $postRef, 1, 1, $actorSpec);
+        expect($relay->poll($handle)[0]->status)->toBe('quarantine');
+
+        // Narrowing audience mismatch is quarantined even if sourceRevision matches.
+        $otherActorSpec = AudienceSpec::direct(RuntimeScenario::actor('99')->actor ?? throw new RuntimeException('missing'));
+        $appendPostEvent('posts.published', $postRef, 2, 2, $otherActorSpec);
+        expect($relay->poll($handle)[0]->status)->toBe('quarantine');
+
+        // Hiding a post rejects any queued posts.published event even with matching current revision.
+        $hideTransition = new PostTransition(surface: $surface, resource: $postRef, action: 'hide', reason: 'moderation.hide');
+        expect($posts->transition($handle, $hideTransition, new CommandEnvelope(
+            key: new CommandKey('outbox.post.hide.0003'),
+            namespace: new CommandNamespace($handle->actor->installation, $surface->panel, 'host.client', 'posts.hide'),
+            digest: $posts->transitionDigest($handle, $hideTransition, new Revision(2)),
+            expectedRevision: new Revision(2),
+        ))->operation->isSuccess())->toBeTrue();
+        expect($relay->poll($handle)[0]->status)->toBe('confirmed'); // posts.hidden itself is delivered
+        $appendPostEvent('posts.published', $postRef, 3, 3, $actorSpec);
+        expect($relay->poll($handle)[0]->status)->toBe('quarantine');
+
+        // Restoring returns post to visible rev 4.
+        $restoreTransition = new PostTransition(surface: $surface, resource: $postRef, action: 'restore', reason: 'moderation.restore');
+        expect($posts->transition($handle, $restoreTransition, new CommandEnvelope(
+            key: new CommandKey('outbox.post.restore.0004'),
+            namespace: new CommandNamespace($handle->actor->installation, $surface->panel, 'host.client', 'posts.restore'),
+            digest: $posts->transitionDigest($handle, $restoreTransition, new Revision(3)),
+            expectedRevision: new Revision(3),
+        ))->operation->isSuccess())->toBeTrue();
+        expect($relay->poll($handle)[0]->status)->toBe('confirmed');
+
+        // Stale Group sourceRevision is quarantined.
+        $ownerConn->transaction(function () use ($outboxStore, $handle, $groupRef, $actorSpec): void {
+            $outboxStore->append(
+                event: new EventEnvelope(
+                    eventId: Ids::uuid7(),
+                    sourceInstallation: $handle->actor->installation,
+                    panel: $handle->surface->panel,
+                    sourceGeneration: '1',
+                    surface: $handle->surface,
+                    sourceRevision: new Revision(99),
+                    privacyRevision: new Revision(99),
+                    eventType: 'groups.created',
+                    occurredAt: new DateTimeImmutable('now', new DateTimeZone('UTC')),
+                    payload: ['group' => $groupRef],
+                    audience: $actorSpec,
+                ),
+                consumers: ['acme.inbox'],
+            );
+        });
+        expect($relay->poll($handle)[0]->status)->toBe('quarantine');
+
+        // Reaction with mismatched target identity or stale active state is quarantined.
+        $wrongTarget = new TargetRef(host: new HostEntityRef('article', '999'), incarnation: new Incarnation(1));
+        $ownerConn->transaction(function () use ($outboxStore, $handle, $reactionRef, $actorSpec, $wrongTarget): void {
             $outboxStore->append(
                 event: new EventEnvelope(
                     eventId: Ids::uuid7(),
@@ -231,46 +321,26 @@ it('relays posts.*, groups.*, and reactions.* events without quarantine and reje
                     surface: $handle->surface,
                     sourceRevision: new Revision(1),
                     privacyRevision: new Revision(1),
-                    eventType: 'posts.published',
+                    eventType: 'reactions.added',
                     occurredAt: new DateTimeImmutable('now', new DateTimeZone('UTC')),
-                    payload: ['post' => $forgedRef],
-                    audience: AudienceSpec::direct($actor->actor ?? throw new RuntimeException('missing')),
+                    payload: ['reaction' => $reactionRef],
+                    audience: $actorSpec,
+                    target: $wrongTarget,
                 ),
                 consumers: ['acme.inbox'],
             );
         });
+        expect($relay->poll($handle)[0]->status)->toBe('quarantine');
 
-        $forgedResults = $relay->poll($handle);
-        expect($forgedResults)->toHaveCount(1)
-            ->and($forgedResults[0]->status)->toBe('quarantine')
-            ->and($forgedResults[0]->problem)->toBe(ProblemCode::ContentHidden);
-
-        // Bind an explicit host OutboxResourceGuard SPI that denies a legitimate post.
+        // Bind an explicit host OutboxResourceGuard SPI that denies a legitimate post using OutboxRecord + ResourceContext.
         $app->instance(OutboxResourceGuard::class, new class implements OutboxResourceGuard
         {
-            public function allows(OperationHandle $handle, EventEnvelope $event, string $key, ResourceRef $resource): bool
+            public function allows(OutboxRecord $record, ResourceContext $current): bool
             {
                 return false;
             }
         });
-        $ownerConn->transaction(function () use ($outboxStore, $handle, $actor, $postRef): void {
-            $outboxStore->append(
-                event: new EventEnvelope(
-                    eventId: Ids::uuid7(),
-                    sourceInstallation: $handle->actor->installation,
-                    panel: $handle->surface->panel,
-                    sourceGeneration: '1',
-                    surface: $handle->surface,
-                    sourceRevision: new Revision(2),
-                    privacyRevision: new Revision(2),
-                    eventType: 'posts.published',
-                    occurredAt: new DateTimeImmutable('now', new DateTimeZone('UTC')),
-                    payload: ['post' => $postRef],
-                    audience: AudienceSpec::direct($actor->actor ?? throw new RuntimeException('missing')),
-                ),
-                consumers: ['acme.inbox'],
-            );
-        });
+        $appendPostEvent('posts.published', $postRef, 4, 4, $actorSpec);
         $guardDeniedResults = $relay->poll($handle);
         expect($guardDeniedResults)->toHaveCount(1)
             ->and($guardDeniedResults[0]->status)->toBe('quarantine')

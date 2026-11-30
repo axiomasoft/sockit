@@ -23,13 +23,14 @@ use SocKit\Operations\Contracts\OutboxResourceGuard;
 use SocKit\Operations\Data\DeliveryResult;
 use SocKit\Operations\Data\EventEnvelope;
 use SocKit\Operations\Data\OperationHandle;
+use SocKit\Operations\Data\OutboxRecord;
+use SocKit\Operations\Data\ResourceContext;
 use SocKit\Operations\Enums\ReplayMode;
 use SocKit\Operations\Internal\Outbox\OutboxException;
 use SocKit\Operations\Internal\Outbox\OutboxLease;
 use SocKit\Operations\Internal\Outbox\OutboxStore;
 use SocKit\Operations\Internal\Storage\OwnerStorage;
 use SocKit\Operations\Internal\Storage\SurfaceInstances;
-use SocKit\Support\Data\ResourceRef;
 use SocKit\Support\Enums\ResourceKind;
 use SocKit\Support\Exceptions\InvalidPayloadException;
 use SocKit\Surfaces\Enums\SurfaceLifecycle;
@@ -177,6 +178,7 @@ final readonly class OutboxRelay
         }
         $hasDomainResource = false;
         $hasContentOwnerResource = false;
+        $resourceContext = new ResourceContext(handle: $handle, surface: $current);
         foreach ($event->payload as $key => $resource) {
             if ($resource == $current->resource()) {
                 continue;
@@ -185,7 +187,7 @@ final readonly class OutboxRelay
             if (in_array($resource->kind, [ResourceKind::Post, ResourceKind::Group], true)) {
                 $hasContentOwnerResource = true;
             }
-            if ($this->resourceAllowed(handle: $handle, event: $event, key: $key, resource: $resource)) {
+            if ($this->resourceAllowed(record: new OutboxRecord(event: $event, key: $key, resource: $resource), context: $resourceContext)) {
                 continue;
             }
             throw new OutboxException(ProblemCode::ContentHidden);
@@ -209,7 +211,7 @@ final readonly class OutboxRelay
         }
     }
 
-    private function resourceAllowed(OperationHandle $handle, EventEnvelope $event, string $key, ResourceRef $resource): bool
+    private function resourceAllowed(OutboxRecord $record, ResourceContext $context): bool
     {
         $checked = false;
         $configured = $this->app->make(SocKitConfig::class)->resolvers->outboxResourceGuard;
@@ -220,21 +222,21 @@ final readonly class OutboxRelay
             $guard = $this->app->make($configured);
         }
         if ($guard !== null) {
-            if (! $guard instanceof OutboxResourceGuard || ! $guard->allows(handle: $handle, event: $event, key: $key, resource: $resource)) {
+            if (! $guard instanceof OutboxResourceGuard || ! $guard->allows(record: $record, current: $context)) {
                 return false;
             }
             $checked = true;
         }
         foreach ($this->app->make(Modules::class)->outboxResourceGuards() as $module => $guards) {
-            if (! in_array($module, $handle->panel->modules, true)) {
+            if (! in_array($module, $context->handle->panel->modules, true)) {
                 continue;
             }
-            $class = $guards[$resource->kind->value] ?? null;
+            $class = $guards[$record->resource->kind->value] ?? null;
             if ($class === null) {
                 continue;
             }
             $guard = $this->app->make($class);
-            if (! $guard instanceof OutboxResourceGuard || ! $guard->allows(handle: $handle, event: $event, key: $key, resource: $resource)) {
+            if (! $guard instanceof OutboxResourceGuard || ! $guard->allows(record: $record, current: $context)) {
                 return false;
             }
             $checked = true;

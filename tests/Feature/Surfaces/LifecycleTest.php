@@ -21,8 +21,8 @@ use SocKit\Surfaces\Exceptions\FrozenDefinitionException;
 use SocKit\Surfaces\Exceptions\InvalidSurfaceDefinitionException;
 use SocKit\Surfaces\Exceptions\UnknownSurfaceKindException;
 use SocKit\Surfaces\Surfaces;
+use SocKit\Tests\Fixtures\Surfaces\AcmeClassFeedSurface;
 use SocKit\Tests\Fixtures\Surfaces\ConfiguredSurface;
-use SocKit\Tests\Fixtures\Surfaces\EdufyClassFeedSurface;
 use SocKit\Tests\Fixtures\Surfaces\PanelServiceProvider;
 use SocKit\Tests\Fixtures\Surfaces\Scenario;
 use SocKit\Tests\Fixtures\Surfaces\SocialServiceProvider;
@@ -62,14 +62,14 @@ it('compiles identical snapshots in all 24 module panel surface core provider or
         $actual = json_encode($registry->all(), JSON_THROW_ON_ERROR);
         $expected ??= $actual;
         expect($actual)->toBe($expected)->and($registry->all())->toHaveCount(3);
-        $edufy = $registry->get(panel: new PanelId('edufy.community'), kind: new SurfaceKindId('edufy.class-feed'));
-        expect($edufy->features)->toBe(['posts', 'reactions'])->and($edufy->contourLevel)->toBe('class')
-            ->and($edufy->effectiveFloor->contourLevels)->toBe(['class'])->and($edufy->archiveReaders)->toBeFalse();
+        $acme = $registry->get(panel: new PanelId('acme.community'), kind: new SurfaceKindId('acme.class-feed'));
+        expect($acme->features)->toBe(['posts', 'reactions'])->and($acme->contourLevel)->toBe('class')
+            ->and($acme->effectiveFloor->contourLevels)->toBe(['class'])->and($acme->archiveReaders)->toBeFalse();
         $public = $registry->get(panel: new PanelId('crm.public'), kind: new SurfaceKindId('crm.article'));
         $team = $registry->get(panel: new PanelId('crm.team'), kind: new SurfaceKindId('crm.article'));
         expect($public->hostType)->toBe($team->hostType)->and($public->settings)->toBe(['display_limit' => 10])
             ->and($team->settings)->toBe(['display_limit' => 20])->and($public->features)->toBe(['reactions']);
-        expect(fn () => Surfaces::add($app, EdufyClassFeedSurface::class))->toThrow(InvalidSurfaceDefinitionException::class);
+        expect(fn () => Surfaces::add($app, AcmeClassFeedSurface::class))->toThrow(InvalidSurfaceDefinitionException::class);
     }
 });
 
@@ -126,7 +126,7 @@ it('collects surfaces from globally enabled module declarations only', function 
     $app->register(SocialServiceProvider::class);
     $app->boot();
     expect($app->make(SurfaceDefinitions::class)->all())->toHaveCount($enabled ? 1 : 0);
-    expect($app->make(Modules::class)->declarations()['surface.bundle']['surfaces'] ?? [])->toBe($enabled ? [EdufyClassFeedSurface::class] : []);
+    expect($app->make(Modules::class)->declarations()['surface.bundle']['surfaces'] ?? [])->toBe($enabled ? [AcmeClassFeedSurface::class] : []);
 })->with([false, true]);
 
 it('rejects invalid registered surface FQCNs as surface configuration diagnostics', function (): void {
@@ -205,7 +205,7 @@ it('checks configured provider FQCN contracts and detects config module declarat
     $invalid->register(SocKitServiceProvider::class);
     expect(fn () => $invalid->boot())->toThrow(InvalidConfigurationException::class);
     $app = new Application;
-    $app->instance('config', new Repository(['sockit' => ['surfaces' => [EdufyClassFeedSurface::class], 'privacy' => ['floor' => Wire::floorWire()],
+    $app->instance('config', new Repository(['sockit' => ['surfaces' => [AcmeClassFeedSurface::class], 'privacy' => ['floor' => Wire::floorWire()],
         'modules' => ['enabled' => ['social.posts', 'social.reactions', 'surface.bundle']]]]));
     $app->register(SocKitServiceProvider::class);
     $app->register(PanelServiceProvider::class);

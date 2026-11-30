@@ -303,9 +303,14 @@ final readonly class PostStore
             return [];
         }
 
+        $recheckNow = new \DateTimeImmutable('now');
+        $handles = $this->app->make(OperationHandles::class);
+        $handles->assertCurrent($handle);
         $currentSurface = $this->app->make(Operations::class)->surface($handle);
-        $currentHost = $this->app->make(OperationHandles::class)->resolveTarget(handle: $handle, target: $this->host($handle));
-        if (! $currentHost->read->canRead() || $currentSurface->revision->value !== $surface->revision->value
+        $currentHost = $handles->resolveTarget(handle: $handle, target: $this->host($handle));
+        if (! $currentHost->read->canRead() || ! $currentHost->read->isCurrent()
+            || ($currentHost->read->expiresAt !== null && $currentHost->read->expiresAt <= $recheckNow)
+            || $currentSurface->revision->value !== $surface->revision->value
             || $currentSurface->privacyGeneration->value !== $surface->privacyGeneration->value || $currentSurface->lifecycle !== $surface->lifecycle
             || $currentHost->generation !== $host->generation || ! $currentHost->privacyRevision->equals($host->privacyRevision)
             || $currentHost->lifecycle !== $host->lifecycle) {
@@ -329,6 +334,9 @@ final readonly class PostStore
             if (! isset($recheckedRows[$id]) || $recheckedRows[$id] !== $candidates[$id][1]) {
                 continue;
             }
+            if (! $authorizer->decide(new ActionRequest(actor: $handle->actor, action: 'posts.read', surface: $handle->surface, resource: $eligibleRefs[$id]))->isAllowed()) {
+                continue;
+            }
             $recheckSubjects[] = new AudienceSubject(
                 key: $id,
                 spec: AudienceSpec::fromWire($this->object($this->text($recheckedRows[$id], 'audience'))),
@@ -343,12 +351,26 @@ final readonly class PostStore
             return [];
         }
         $recheckedVerdicts = $this->app->make(AudienceGate::class)->readMany(viewer: $handle->actor, subjects: $recheckSubjects);
+        $finalNow = new \DateTimeImmutable('now');
 
         $views = [];
         foreach ($candidates as $id => [$view, $_]) {
             $verdict = $recheckedVerdicts[$id] ?? null;
-            if (! isset($recheckedRows[$id]) || $verdict === null || ! $verdict->canRead() || ! $verdict->isCurrent()
-                || ($verdict->expiresAt !== null && $verdict->expiresAt <= $now)) {
+            if (! isset($recheckedRows[$id]) || $verdict === null || ! $verdict->canRead()) {
+                continue;
+            }
+            $deadline = $verdict->expiresAt;
+            if ($currentHost->read->expiresAt !== null && ($deadline === null || $currentHost->read->expiresAt < $deadline)) {
+                $deadline = $currentHost->read->expiresAt;
+            }
+            $combined = new AudienceVerdict(
+                $verdict->decision,
+                $verdict->reason,
+                $verdict->policyVersion,
+                $deadline,
+                [...$currentHost->read->checkpoints, ...$verdict->checkpoints],
+            );
+            if (! $combined->isCurrent() || ($combined->expiresAt !== null && $combined->expiresAt <= $finalNow)) {
                 continue;
             }
             $views[$id] = $view;

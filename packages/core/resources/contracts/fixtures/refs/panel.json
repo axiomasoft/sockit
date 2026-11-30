@@ -5,7 +5,7 @@
   "description": "panel",
   "input": {
     "kind": "panel",
-    "value": "edufy.community"
+    "value": "acme.community"
   },
   "expect": {
     "valid": true

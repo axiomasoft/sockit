@@ -2,8 +2,14 @@
 
 declare(strict_types=1);
 
+use Illuminate\Contracts\Foundation\Application;
+use SocKit\Actors\Data\ActorContext;
+use SocKit\Audience\Contracts\ActionAuthorizer;
+use SocKit\Audience\Data\ActionRequest;
 use SocKit\Audience\Data\AudienceSpec;
+use SocKit\Audience\Data\AudienceVerdict;
 use SocKit\Audience\Data\AuthorizationDecision;
+use SocKit\Errors\Enums\ProblemCode;
 use SocKit\Errors\Exceptions\SocKitException;
 use SocKit\Operations\Data\CommandEnvelope;
 use SocKit\Operations\Data\OperationHandle;
@@ -23,6 +29,10 @@ use SocKit\Support\Data\CommandKey;
 use SocKit\Support\Data\CommandNamespace;
 use SocKit\Support\Data\Revision;
 use SocKit\Support\Exceptions\InvalidPayloadException;
+use SocKit\Surfaces\Contracts\TargetResolver;
+use SocKit\Surfaces\Data\SurfaceRef;
+use SocKit\Surfaces\Data\TargetRef;
+use SocKit\Surfaces\Data\TargetResolution;
 use SocKit\Tests\Fixtures\Runtime\RuntimeScenario;
 use SocKit\Tests\Fixtures\Social\PostLifecycle;
 use SocKit\Tests\Fixtures\Social\PostScenario;
@@ -34,15 +44,71 @@ it('reads posts in batch through AudienceGate::readMany() while filtering unauth
         $owner = $s->handle->actor;
         $viewer = RuntimeScenario::actor('8');
         $denyMedia = false;
+        $revokeReadMidBatch = false;
+        $expireHostMidBatch = false;
+        $baseAuthorizer = $s->authority;
+        $s->app->instance(ActionAuthorizer::class, new class($baseAuthorizer, $revokeReadMidBatch) implements ActionAuthorizer
+        {
+            private bool $revoked = false;
+
+            public function __construct(private ActionAuthorizer $delegate, public bool &$trigger) {}
+
+            public function decide(ActionRequest $request): AuthorizationDecision
+            {
+                if ($this->trigger && $request->action === 'posts.read' && $this->revoked) {
+                    return AuthorizationDecision::deny('permission.revoked');
+                }
+                if ($this->trigger && $request->action === 'posts.read') {
+                    $this->revoked = true;
+                }
+
+                return $this->delegate->decide($request);
+            }
+        });
         $s->app->instance(MediaResolver::class, new class(static function () use (&$denyMedia): bool {
             return $denyMedia;
-        }) implements MediaResolver
+        }, $s->app, $expireHostMidBatch) implements MediaResolver
         {
             /** @param Closure(): bool $shouldDeny */
-            public function __construct(private Closure $shouldDeny) {}
+            public function __construct(
+                private Closure $shouldDeny,
+                private Application $app,
+                private bool &$expireHost,
+            ) {}
 
             public function associate(OperationHandle $handle, MediaReference $media): AuthorizationDecision
             {
+                if ($this->expireHost && $media->id === 'ok-1') {
+                    $expired = new DateTimeImmutable('-5 seconds');
+                    $inner = $this->app->make(TargetResolver::class);
+                    $this->app->instance(TargetResolver::class, new class($inner, $expired) implements TargetResolver
+                    {
+                        public function __construct(private TargetResolver $delegate, private DateTimeImmutable $expired) {}
+
+                        public function resolve(ActorContext $actor, SurfaceRef $surface, TargetRef $target): TargetResolution
+                        {
+                            $res = $this->delegate->resolve($actor, $surface, $target);
+
+                            return new TargetResolution(
+                                surface: $res->surface,
+                                target: $res->target,
+                                installation: $res->installation,
+                                read: new AudienceVerdict(
+                                    $res->read->decision,
+                                    $res->read->reason,
+                                    $res->read->policyVersion,
+                                    $this->expired,
+                                    $res->read->checkpoints,
+                                ),
+                                write: $res->write,
+                                lifecycle: $res->lifecycle,
+                                privacyRevision: $res->privacyRevision,
+                                generation: $res->generation,
+                            );
+                        }
+                    });
+                }
+
                 return (($this->shouldDeny)() && $media->id === 'denied-media')
                     ? AuthorizationDecision::deny('media.denied')
                     : AuthorizationDecision::allow('media.ok');
@@ -84,14 +150,23 @@ it('reads posts in batch through AudienceGate::readMany() while filtering unauth
         $s->fake->actors->actingAs($viewer);
         $viewerHandle = $s->app->make(OperationHandles::class)->forSurface($s->handle->surface);
 
-        $batch = $s->posts->readMany($viewerHandle, [$ref1, $ref2, $refDirect, $refDeniedMedia, $refHeld]);
+        $batch = $s->posts->readMany([$ref1->id, $ref2->id, $refDirect->id, $refDeniedMedia->id, $refHeld->id], $viewer);
         expect(array_keys($batch))->toBe([$ref1->id, $ref2->id])
             ->and($batch[$ref1->id]->body)->toBe('Batch post 1')
             ->and($batch[$ref1->id]->media)->toHaveCount(1)
             ->and($batch[$ref2->id]->body)->toBe('Batch post 2')
             ->and($s->posts->read($viewerHandle, $ref1)->body)->toBe('Batch post 1');
 
-        expect(fn () => $s->posts->readMany($viewerHandle, [$ref1, $ref1]))->toThrow(InvalidPayloadException::class);
+        expect(fn () => $s->posts->readMany([$ref1->id, $ref1->id], $viewer))->toThrow(InvalidPayloadException::class);
+
+        // Revoking per-post posts.read before final batch check withholds post body.
+        $revokeReadMidBatch = true;
+        expect($s->posts->readMany([$ref1->id], $viewer))->toBe([]);
+        $revokeReadMidBatch = false;
+
+        // Expiring host read grant during media resolution withholds post body in final check.
+        $expireHostMidBatch = true;
+        expect($s->posts->readMany([$ref1->id], $viewer))->toBe([]);
     } finally {
         $s->cleanup();
     }
@@ -135,6 +210,37 @@ it('atomically erases multi-revision posts and redacts all historical bodies, me
         $held = $life->execute($ref, 'hold', 2);
         expect($held->operation->isSuccess())->toBeTrue();
 
+        $capturedEraseRequests = [];
+        $delegateAuth = $s->authority;
+        $recordErase = static function (ActionRequest $request) use (&$capturedEraseRequests): void {
+            $capturedEraseRequests[] = $request;
+        };
+        $s->app->instance(ActionAuthorizer::class, new class($delegateAuth, $recordErase) implements ActionAuthorizer
+        {
+            /** @param Closure(ActionRequest): void $record */
+            public function __construct(private ActionAuthorizer $delegate, private Closure $record) {}
+
+            public function decide(ActionRequest $request): AuthorizationDecision
+            {
+                if ($request->action === 'posts.erase') {
+                    ($this->record)($request);
+                }
+
+                return $this->delegate->decide($request);
+            }
+        });
+
+        // Non-author erase attempt is denied before permanent redaction.
+        $nonAuthor = RuntimeScenario::actor('9');
+        $s->fake->surfaces->allow($nonAuthor, $s->handle->surface);
+        $s->fake->actors->actingAs($nonAuthor);
+        $nonAuthorHandle = $s->app->make(OperationHandles::class)->forSurface($s->handle->surface);
+        $deniedErase = $s->posts->erase($nonAuthorHandle, $ref);
+        expect($deniedErase->operation->isSuccess())->toBeFalse()
+            ->and($deniedErase->operation->problem)->toBe(ProblemCode::AuthorizationDenied)
+            ->and($life->row($ref)['content_state'])->toBe('retained');
+        $s->fake->actors->actingAs($s->handle->actor);
+
         $eraseEnvelope = new CommandEnvelope(
             key: new CommandKey('post.erase.explicit'),
             namespace: new CommandNamespace(installation: $s->handle->actor->installation, panel: $s->handle->surface->panel, integration: 'host.client', commandType: 'posts.erase'),
@@ -143,6 +249,9 @@ it('atomically erases multi-revision posts and redacts all historical bodies, me
         );
         $erased = $s->posts->erase($s->handle, $ref, $eraseEnvelope);
         expect($erased->operation->isSuccess())->toBeTrue()
+            ->and($capturedEraseRequests)->not->toBe([])
+            ->and($capturedEraseRequests[0]->resource?->equals($ref))->toBeTrue()
+            ->and($capturedEraseRequests[0]->author?->equals($s->handle->actor->actor ?? throw new RuntimeException('missing')))->toBeTrue()
             ->and($erased->operation->revision?->value)->toBe(4)
             ->and($erased->publication)->toBe(PublicationState::Held)
             ->and($erased->visibility)->toBe('deleted');

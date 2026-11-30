@@ -1176,8 +1176,8 @@
                     "by_reference": false,
                     "parameters": [
                         {
-                            "name": "handle",
-                            "type": "SocKit\\Operations\\Data\\OperationHandle",
+                            "name": "postIds",
+                            "type": "array",
                             "by_reference": false,
                             "variadic": false,
                             "optional": false,
@@ -1185,8 +1185,8 @@
                             "flags": 0
                         },
                         {
-                            "name": "resources",
-                            "type": "array",
+                            "name": "actor",
+                            "type": "SocKit\\Actors\\Data\\ActorContext",
                             "by_reference": false,
                             "variadic": false,
                             "optional": false,

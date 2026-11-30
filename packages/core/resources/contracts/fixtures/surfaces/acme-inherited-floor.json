@@ -1,13 +1,13 @@
 {
-  "fixture": "edufy-inherited-floor",
+  "fixture": "acme-inherited-floor",
   "contract": "surfaces",
   "version": "1.0",
   "input": {
     "surfaces": [
       {
-        "panel": "edufy.community",
-        "kind": "edufy.class-feed",
-        "host": "edufy.class",
+        "panel": "acme.community",
+        "kind": "acme.class-feed",
+        "host": "acme.class",
         "features": [
           "reactions",
           "posts"
@@ -19,10 +19,10 @@
   "expect": {
     "valid": true,
     "surfaces": {
-      "edufy.community/edufy.class-feed": {
-        "panel": "edufy.community",
-        "kind": "edufy.class-feed",
-        "host": "edufy.class",
+      "acme.community/acme.class-feed": {
+        "panel": "acme.community",
+        "kind": "acme.class-feed",
+        "host": "acme.class",
         "features": [
           "posts",
           "reactions"

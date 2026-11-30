@@ -17,6 +17,6 @@ final class SurfaceModule implements Module
 
     public function register(ModuleRegistrar $registrar): void
     {
-        $registrar->surface(EdufyClassFeedSurface::class);
+        $registrar->surface(AcmeClassFeedSurface::class);
     }
 }

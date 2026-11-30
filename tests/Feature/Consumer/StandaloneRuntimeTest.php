@@ -44,7 +44,7 @@ it('installs and boots the standalone consumer with an owned PostgreSQL target',
             throw new RuntimeException('Invalid installed graph');
         }
         $names = array_column($installedGraph['packages'], 'name');
-        foreach (['axiomasoft/sockit-monorepo', 'axiomasoft/sockit-groups', 'axiomasoft/sockit-posts', 'axiomasoft/sockit-reactions', 'axiomasoft/sockit-testkit', 'axiomasoft/chatom', 'axiomasoft/forum', 'axiomasoft/azguard', 'axiomasoft/vaulter', 'axiomasoft/edufy', 'axiomasoft/corex', 'orchestra/testbench'] as $forbidden) {
+        foreach (['axiomasoft/sockit-monorepo', 'axiomasoft/sockit-groups', 'axiomasoft/sockit-posts', 'axiomasoft/sockit-reactions', 'axiomasoft/sockit-testkit', 'axiomasoft/chatom', 'axiomasoft/forum', 'axiomasoft/azguard', 'axiomasoft/vaulter', 'axiomasoft/hostapp', 'axiomasoft/corex', 'orchestra/testbench'] as $forbidden) {
             expect($names)->not->toContain($forbidden);
         }
         $source = $root.'/packages/core';

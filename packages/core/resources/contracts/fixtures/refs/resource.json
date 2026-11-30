@@ -6,7 +6,7 @@
   "input": {
     "kind": "resource",
     "value": {
-      "panel": "edufy.community",
+      "panel": "acme.community",
       "kind": "post",
       "id": "0192-123"
     }

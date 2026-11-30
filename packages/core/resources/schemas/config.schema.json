@@ -218,6 +218,13 @@
                         "rls_mode": {
                             "type": "string",
                             "default": "disabled"
+                        },
+                        "rls_role": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "default": null
                         }
                     },
                     "additionalProperties": false

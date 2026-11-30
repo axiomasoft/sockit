@@ -6,11 +6,12 @@ namespace SocKit\Posts\Internal;
 
 use Illuminate\Contracts\Foundation\Application;
 use Packman\Attributes\Internal;
+use SocKit\Audience\Data\AudienceSpec;
 use SocKit\Operations\Contracts\OutboxResourceGuard;
-use SocKit\Operations\Data\EventEnvelope;
-use SocKit\Operations\Data\OperationHandle;
+use SocKit\Operations\Data\OutboxRecord;
+use SocKit\Operations\Data\ResourceContext;
+use SocKit\Posts\Enums\PublicationState;
 use SocKit\Support\CanonicalJson;
-use SocKit\Support\Data\ResourceRef;
 use SocKit\Support\Enums\ResourceKind;
 
 #[Internal]
@@ -18,8 +19,11 @@ final readonly class PostOutboxGuard implements OutboxResourceGuard
 {
     public function __construct(private Application $app) {}
 
-    public function allows(OperationHandle $handle, EventEnvelope $event, string $key, ResourceRef $resource): bool
+    public function allows(OutboxRecord $record, ResourceContext $current): bool
     {
+        $handle = $current->handle;
+        $event = $record->event;
+        $resource = $record->resource;
         if ($resource->kind !== ResourceKind::Post || ! $resource->panel->equals($handle->surface->panel)) {
             return false;
         }
@@ -32,16 +36,38 @@ final readonly class PostOutboxGuard implements OutboxResourceGuard
             ->where('id', $resource->id)
             ->where($store->identity($handle))
             ->where('surface_digest', $surfaceDigest)
-            ->first(['content_state', 'visibility']);
+            ->first(['content_state', 'visibility', 'publication_state', 'revision', 'privacy_revision', 'audience']);
         if ($row === null) {
             return false;
         }
         $columns = $store->columns($row);
+        if (($columns['revision'] ?? null) !== $event->sourceRevision->value
+            || ($columns['privacy_revision'] ?? null) !== $event->privacyRevision->value) {
+            return false;
+        }
         if (($columns['content_state'] ?? null) !== 'retained') {
             return $event->eventType === 'posts.erased';
         }
         if (($columns['visibility'] ?? null) === 'deleted') {
             return in_array($event->eventType, ['posts.deleted', 'posts.erased'], true);
+        }
+        if (($columns['visibility'] ?? null) === 'hidden') {
+            return $event->eventType === 'posts.hidden';
+        }
+        if (($columns['visibility'] ?? null) !== 'visible') {
+            return false;
+        }
+        $publication = $columns['publication_state'] ?? null;
+        if (in_array($event->eventType, ['posts.published', 'posts.edited', 'posts.restored', 'posts.audience_changed'], true)) {
+            $storedAudience = is_string($columns['audience'] ?? null)
+                ? AudienceSpec::fromWire($store->object($columns['audience']))
+                : null;
+            if ($storedAudience == null || $storedAudience != $event->audience) {
+                return false;
+            }
+            if (in_array($event->eventType, ['posts.published', 'posts.edited'], true) && $publication !== PublicationState::Published->value) {
+                return false;
+            }
         }
 
         return true;

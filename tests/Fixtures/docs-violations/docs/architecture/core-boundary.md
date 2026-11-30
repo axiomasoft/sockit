@@ -20,7 +20,7 @@ Panels — обязательный модуль механизма: PanelId, Pa
 
 ## Deletion tests
 
-Минимальный потребитель L0 = likes/reactions на Article хоста, без posts/groups/Chatom/Forum. L1 = социальная лента Edufy.
+Минимальный потребитель L0 = likes/reactions на Article хоста, без posts/groups/Chatom/Forum. L1 = социальная лента HostApp.
 | Элемент | Почему нужен L0/L1 | Решение |
 |:--|:--|:--|
 | Panels + storage descriptors | Нельзя выбрать независимые таблицы/settings одной entity в разных панелях | kernel mechanism |

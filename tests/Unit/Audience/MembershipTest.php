@@ -40,14 +40,14 @@ it('keeps fake contour and group facts within their configured installation', fu
     $contours = new FakeContourResolver($viewer->installation);
     $groups = new FakeGroupMembershipResolver($viewer->installation);
     $ref = ActorRef::fromWire('user:1');
-    $host = HostEntityRef::fromWire('edufy.class:42');
+    $host = HostEntityRef::fromWire('acme.class:42');
     $group = new GroupRef('club');
     $contours->live(actor: $ref, level: 'class', contour: $host);
     $groups->member(actor: $ref, group: $group);
     expect($contours->membership(actor: $viewer, level: 'class', contour: $host))->toBe(ContourMembership::Live)
         ->and($contours->membership(actor: $other, level: 'class', contour: $host))->toBe(ContourMembership::None)
         ->and($groups->isMember(actor: $other, group: $group))->toBeFalse();
-    $school = HostEntityRef::fromWire('edufy.school:7');
+    $school = HostEntityRef::fromWire('acme.school:7');
     $contours->enclose(child: $host, level: 'school', parent: $school);
     expect($contours->enclosing(contour: $host, level: 'school'))->toBe($school)
         ->and($contours->enclosing(contour: $host, level: 'region'))->toBeNull();

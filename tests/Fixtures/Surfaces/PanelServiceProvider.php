@@ -11,6 +11,6 @@ final class PanelServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
-        PanelDefinitions::add($this->app, EdufyPanel::class, CrmPublicPanel::class, CrmTeamPanel::class);
+        PanelDefinitions::add($this->app, AcmePanel::class, CrmPublicPanel::class, CrmTeamPanel::class);
     }
 }

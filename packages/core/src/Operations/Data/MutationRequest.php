@@ -8,6 +8,7 @@ use Packman\Attributes\Api;
 use SocKit\Audience\Data\AudienceSpec;
 use SocKit\Audience\Data\AudienceSubject;
 use SocKit\Audience\Data\AuthorizationDecision;
+use SocKit\Support\Data\ResourceRef;
 use SocKit\Support\Exceptions\InvalidPayloadException;
 use SocKit\Surfaces\Data\TargetRef;
 
@@ -22,6 +23,7 @@ final readonly class MutationRequest
         public string $generation,
         public ?TargetRef $target = null,
         public ?AudienceSpec $proposedAudience = null,
+        public ?ResourceRef $resource = null,
     ) {
         if (! preg_match('/^[a-z][a-z0-9_.-]{0,119}$/D', $action) || ! in_array($intent, ['write', 'publish', 'read'], true)
             || $generation === '' || strlen($generation) > 128 || preg_match('/[\x00-\x1f\x7f]/', $generation)

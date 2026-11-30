@@ -117,7 +117,8 @@ final readonly class SchemaReadiness
             $pdo->exec('SET LOCAL search_path TO pg_catalog');
             $catalog = new ReadinessCatalog;
             $rlsMode = $this->config->get('sockit.storage.rls_mode', 'disabled');
-            $report['problems'] = [...$report['problems'], ...$catalog->inspect(pdo: $pdo, physical: SchemaValues::map($head['physical']), digest: SchemaValues::text($head['snapshot_digest']), rlsMode: is_string($rlsMode) ? $rlsMode : 'disabled')];
+            $rlsRole = $this->config->get('sockit.storage.rls_role');
+            $report['problems'] = [...$report['problems'], ...$catalog->inspect(pdo: $pdo, physical: SchemaValues::map($head['physical']), digest: SchemaValues::text($head['snapshot_digest']), rlsMode: is_string($rlsMode) ? $rlsMode : 'disabled', rlsRole: is_string($rlsRole) && $rlsRole !== '' ? $rlsRole : null)];
             $step = 'models';
             foreach ($schema->storage->models as $entity => $class) {
                 $changes = new ModelBindings()->changes(schema: $schema, entity: $entity);

@@ -8,7 +8,7 @@ use SocKit\Panels\Data\PanelId;
 use SocKit\Surfaces\Surface;
 use SocKit\Surfaces\SurfaceProvider;
 
-final class EdufyClassFeedSurface extends SurfaceProvider
+final class AcmeClassFeedSurface extends SurfaceProvider
 {
     public ?Surface $builder = null;
 
@@ -16,7 +16,7 @@ final class EdufyClassFeedSurface extends SurfaceProvider
     {
         $this->builder = $surface;
 
-        return $surface->panel(new PanelId('edufy.community'))->kind('edufy.class-feed')->host('edufy.class')
+        return $surface->panel(new PanelId('acme.community'))->kind('acme.class-feed')->host('acme.class')
             ->label('Class feed')->contour('class')->features('posts', 'reactions');
     }
 }

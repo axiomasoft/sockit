@@ -5,7 +5,7 @@
   "description": "namespace",
   "input": {
     "kind": "namespace",
-    "value": "edufy-prod/edufy.community/edufy.social/sockit.posts.publish"
+    "value": "acme-prod/acme.community/acme.social/sockit.posts.publish"
   },
   "expect": {
     "valid": true

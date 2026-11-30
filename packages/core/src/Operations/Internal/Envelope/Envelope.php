@@ -41,10 +41,12 @@ use SocKit\Operations\Internal\Storage\SurfaceInstances;
 use SocKit\Operations\OperationHandles;
 use SocKit\Operations\OutboxRelay;
 use SocKit\Support\CanonicalJson;
+use SocKit\Support\Data\ActorRef;
 use SocKit\Support\Data\CommandKey;
 use SocKit\Support\Data\CommandNamespace;
 use SocKit\Support\Data\HostEntityRef;
 use SocKit\Support\Data\PayloadDigest;
+use SocKit\Support\Data\ResourceRef;
 use SocKit\Support\Data\Revision;
 use SocKit\Support\Enums\ResourceKind;
 use SocKit\Support\Ids;
@@ -327,8 +329,14 @@ final readonly class Envelope
     private function guards(OperationHandle $handle, MutationRequest $request, ?SurfaceInstance $current, bool $write, ?TargetResolution $target): void
     {
         $this->handles()->assertCurrent($handle);
-        $this->app->make(ActionAuthorizer::class)->decide(new ActionRequest(actor: $handle->actor, action: $request->action, surface: $handle->surface))->requireAllowed();
-        $subject = new AudienceSubject(key: $request->subject->key, spec: $request->subject->spec, author: null, surface: $handle->surface,
+        $this->app->make(ActionAuthorizer::class)->decide(new ActionRequest(
+            actor: $handle->actor,
+            action: $request->action,
+            surface: $handle->surface,
+            resource: $request->resource,
+            author: $request->subject->author,
+        ))->requireAllowed();
+        $subject = new AudienceSubject(key: $request->subject->key, spec: $request->subject->spec, author: $request->subject->author, surface: $handle->surface,
             installation: $handle->actor->installation, surfaceArchived: $current?->lifecycle === SurfaceLifecycle::Archived, archiveReaders: $handle->definition->archiveReaders);
         $gate = $this->app->make(AudienceGate::class);
         $verdict = $gate->read(viewer: $handle->actor, subject: $subject);
@@ -336,7 +344,7 @@ final readonly class Envelope
         if ($request->proposedAudience !== null) {
             $this->app->make(SurfaceAudiencePolicy::class)->contains(actor: $handle->actor, surface: $handle->surface, proposed: $request->proposedAudience)->requireAllowed();
             if ($write) {
-                $publish = new AudienceSubject(key: $subject->key, spec: $request->proposedAudience, author: null, surface: $handle->surface, installation: $handle->actor->installation, surfaceArchived: $subject->surfaceArchived);
+                $publish = new AudienceSubject(key: $subject->key, spec: $request->proposedAudience, author: $request->subject->author, surface: $handle->surface, installation: $handle->actor->installation, surfaceArchived: $subject->surfaceArchived);
                 $this->verdict(verdict: $gate->publish(author: $handle->actor, subject: $publish, floor: $handle->definition->effectiveFloor), write: true);
             }
         }
@@ -417,6 +425,7 @@ final readonly class Envelope
     {
         return CanonicalJson::encode(['surface' => $handle->surface->toWire(), 'installation' => $handle->actor->installation->id, 'digest' => $command->digest->value,
             'action' => $request->action, 'intent' => $request->intent, 'key' => $request->subject->key, 'spec' => $request->subject->spec->toWire(),
+            'author' => $request->subject->author?->toWire(), 'resource' => $request->resource?->toWire(),
             'proposed' => $request->proposedAudience?->toWire(), 'target' => $request->target?->toWire(), 'target_generation' => $target?->generation, 'target_privacy' => $target?->privacyRevision->value]);
     }
 
@@ -433,9 +442,10 @@ final readonly class Envelope
                 $this->reject(ProblemCode::ProviderUnavailable);
             }
         }
-        $request = new MutationRequest(action: $wire['action'], subject: new AudienceSubject(key: $wire['key'], spec: AudienceSpec::fromWire($this->object($wire['spec'] ?? null)), author: null, surface: $handle->surface, installation: $handle->actor->installation),
+        $request = new MutationRequest(action: $wire['action'], subject: new AudienceSubject(key: $wire['key'], spec: AudienceSpec::fromWire($this->object($wire['spec'] ?? null)), author: is_string($wire['author'] ?? null) ? ActorRef::fromWire($wire['author']) : null, surface: $handle->surface, installation: $handle->actor->installation),
             intent: $wire['intent'], safety: AuthorizationDecision::allow('current.target'), generation: 'replay', target: ($wire['target'] ?? null) === null ? null : TargetRef::fromWire($this->object($wire['target'])),
-            proposedAudience: ($wire['proposed'] ?? null) === null ? null : AudienceSpec::fromWire($this->object($wire['proposed'])));
+            proposedAudience: ($wire['proposed'] ?? null) === null ? null : AudienceSpec::fromWire($this->object($wire['proposed'])),
+            resource: ($wire['resource'] ?? null) === null ? null : ResourceRef::fromWire($this->object($wire['resource'])));
         $owner = $this->app->make(OwnerStorage::class)->forHandle(handle: $handle, namespace: $command->namespace);
         $this->replayGuards(handle: $handle, request: $request, owner: $owner, wire: $wire);
         $receipt = new ReceiptLedger($owner)->result(envelope: $command, guardContext: $context);

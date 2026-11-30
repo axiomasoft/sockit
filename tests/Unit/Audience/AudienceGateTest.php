@@ -54,7 +54,7 @@ it('does not reuse admission across panel target incarnation installation or act
     $policy = (new FakeSurfaceAudiencePolicy)->allow(viewer: $viewer, surface: $subject->surface);
     $gate = new AudienceGate(resolver: $resolver, surfacePolicy: $policy);
     expect($gate->read(viewer: $viewer, subject: $subject)->canRead())->toBeTrue();
-    foreach (['panel' => 'edufy.other', 'host' => 'edufy.class:43', 'incarnation' => 2, 'kind' => 'edufy.other'] as $key => $value) {
+    foreach (['panel' => 'acme.other', 'host' => 'acme.class:43', 'incarnation' => 2, 'kind' => 'acme.other'] as $key => $value) {
         $changed = $wire;
         $changed['surface'] = [...Scenario::object($changed['surface']), $key => $value];
         expect($gate->read(viewer: $viewer, subject: Scenario::subject($changed))->canRead())->toBeFalse();
@@ -220,7 +220,7 @@ it('rechecks membership and admission after revoke without caching', function ()
     $subject = Scenario::subject(Scenario::subjectWire());
     $contours = new FakeContourResolver($viewer->installation);
     $ref = ActorRef::fromWire('user:1');
-    $host = HostEntityRef::fromWire('edufy.class:42');
+    $host = HostEntityRef::fromWire('acme.class:42');
     $contours->live(actor: $ref, level: 'class', contour: $host);
     $policy = (new FakeSurfaceAudiencePolicy)->allow(viewer: $viewer, surface: $subject->surface);
     $gate = new AudienceGate(resolver: new AudienceEvaluator(contours: $contours, groups: new FakeGroupMembershipResolver($viewer->installation)), surfacePolicy: $policy);

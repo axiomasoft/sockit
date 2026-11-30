@@ -5,7 +5,7 @@
   "description": "namespace-no-panel",
   "input": {
     "kind": "namespace",
-    "value": "edufy-prod/edufy.social/sockit.posts.publish"
+    "value": "acme-prod/acme.social/sockit.posts.publish"
   },
   "expect": {
     "valid": false

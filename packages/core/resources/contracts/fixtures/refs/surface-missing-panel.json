@@ -6,8 +6,8 @@
   "input": {
     "kind": "surface",
     "value": {
-      "kind": "edufy.class-feed",
-      "host": "edufy.class:42",
+      "kind": "acme.class-feed",
+      "host": "acme.class:42",
       "incarnation": 1
     }
   },

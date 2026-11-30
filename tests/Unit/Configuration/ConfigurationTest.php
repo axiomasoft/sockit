@@ -11,7 +11,16 @@ it('normalizes nested defaults without widening the default floor', function ():
     $config = SocKitConfig::fromRepository(new Repository(['sockit' => ['ids' => ['strategy' => 'uuid7']]]));
     expect($config->modules->enabled)->toBe([])
         ->and($config->privacy->floor->defaultScope->value)->toBe('direct')
-        ->and($config->resolvers->tenant)->toBeNull();
+        ->and($config->resolvers->tenant)->toBeNull()
+        ->and($config->resolvers->outboxResourceGuard)->toBeNull()
+        ->and($config->rlsMode)->toBe('disabled');
+});
+
+it('normalizes rls_mode=enforced and rejects invalid storage.rls_mode values', function (): void {
+    $config = SocKitConfig::fromRepository(new Repository(['sockit' => ['storage' => ['rls_mode' => 'enforced']]]));
+    expect($config->rlsMode)->toBe('enforced');
+    expect(fn () => SocKitConfig::fromRepository(new Repository(['sockit' => ['storage' => ['rls_mode' => 'permissive']]])))
+        ->toThrow(InvalidConfigurationException::class);
 });
 
 it('rejects unknown keys, objects, invalid shapes, classes and floors with a path and rule', function (array $input): void {

@@ -98,6 +98,54 @@
             "enum_cases": [],
             "spi_kind": "implement"
         },
+        "SocKit\\Posts\\Contracts\\SubjectEraser": {
+            "kind": "interface",
+            "layer": "spi",
+            "since": "1.0",
+            "final": false,
+            "readonly": false,
+            "abstract": false,
+            "extends": [],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {
+                "eraseSubject": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "handle",
+                            "type": "SocKit\\Operations\\Data\\OperationHandle",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        },
+                        {
+                            "name": "subject",
+                            "type": "SocKit\\Support\\Data\\ActorRef",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        }
+                    ],
+                    "return": "array",
+                    "doc": []
+                }
+            },
+            "properties": {},
+            "constants": [],
+            "enum_backing": null,
+            "enum_cases": [],
+            "spi_kind": "implement"
+        },
         "SocKit\\Posts\\Data\\FeedPage": {
             "kind": "class",
             "layer": "api",
@@ -948,6 +996,82 @@
                     "return": "SocKit\\Posts\\Data\\PostResult",
                     "doc": []
                 },
+                "erase": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "handle",
+                            "type": "SocKit\\Operations\\Data\\OperationHandle",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        },
+                        {
+                            "name": "resource",
+                            "type": "SocKit\\Support\\Data\\ResourceRef",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        },
+                        {
+                            "name": "command",
+                            "type": "?SocKit\\Operations\\Data\\CommandEnvelope",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 0
+                        }
+                    ],
+                    "return": "SocKit\\Posts\\Data\\PostResult",
+                    "doc": []
+                },
+                "eraseDigest": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "handle",
+                            "type": "SocKit\\Operations\\Data\\OperationHandle",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        },
+                        {
+                            "name": "resource",
+                            "type": "SocKit\\Support\\Data\\ResourceRef",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        },
+                        {
+                            "name": "expectedRevision",
+                            "type": "SocKit\\Support\\Data\\Revision",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        }
+                    ],
+                    "return": "SocKit\\Support\\Data\\PayloadDigest",
+                    "doc": []
+                },
                 "feed": {
                     "visibility": "public",
                     "static": false,
@@ -1042,6 +1166,35 @@
                         }
                     ],
                     "return": "SocKit\\Posts\\Data\\PostView",
+                    "doc": []
+                },
+                "readMany": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "handle",
+                            "type": "SocKit\\Operations\\Data\\OperationHandle",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        },
+                        {
+                            "name": "resources",
+                            "type": "array",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        }
+                    ],
+                    "return": "array",
                     "doc": []
                 },
                 "revision": {

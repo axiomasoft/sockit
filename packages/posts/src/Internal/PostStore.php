@@ -15,6 +15,7 @@ use SocKit\Audience\Data\AudienceSpec;
 use SocKit\Audience\Data\AudienceSubject;
 use SocKit\Audience\Data\AudienceVerdict;
 use SocKit\Errors\Enums\ProblemCode;
+use SocKit\Errors\Exceptions\SocKitException;
 use SocKit\Operations\Data\OperationHandle;
 use SocKit\Operations\OperationHandles;
 use SocKit\Operations\Operations;
@@ -23,10 +24,12 @@ use SocKit\Posts\Data\MediaReference;
 use SocKit\Posts\Data\PostCommand;
 use SocKit\Posts\Data\PostView;
 use SocKit\Posts\Enums\PublicationState;
+use SocKit\Support\CanonicalJson;
 use SocKit\Support\Data\ActorRef;
 use SocKit\Support\Data\ResourceRef;
 use SocKit\Support\Data\Revision;
 use SocKit\Support\Enums\ResourceKind;
+use SocKit\Support\Exceptions\InvalidPayloadException;
 use SocKit\Surfaces\Data\TargetRef;
 use SocKit\Surfaces\Data\TargetResolution;
 use SocKit\Surfaces\Enums\SurfaceLifecycle;
@@ -78,7 +81,7 @@ final readonly class PostStore
 
     /** Owner lifecycle access preserves hidden publication state, but never admits a terminal record.
      * @return array<string, mixed> */
-    public function retained(OperationHandle $handle, ResourceRef $resource, bool $lock = false): array
+    public function retained(OperationHandle $handle, ResourceRef $resource, bool $lock = false, bool $allowDeleted = false): array
     {
         if ($resource->kind !== ResourceKind::Post || ! $resource->panel->equals($handle->surface->panel)) {
             throw new PostException(ProblemCode::PanelBindingMismatch);
@@ -97,7 +100,7 @@ final readonly class PostStore
         if (($row['content_state'] ?? null) !== 'retained') {
             throw new PostException(ProblemCode::ContentErased);
         }
-        if (($row['visibility'] ?? null) === 'deleted') {
+        if (! $allowDeleted && ($row['visibility'] ?? null) === 'deleted') {
             throw new PostException(ProblemCode::ContentDeleted);
         }
 
@@ -189,6 +192,169 @@ final readonly class PostStore
         }
 
         return $view;
+    }
+
+    /** @param list<ResourceRef> $resources
+     * @return array<string, PostView> */
+    public function guardedViewMany(OperationHandle $handle, array $resources): array
+    {
+        $this->outside($handle);
+        $seen = [];
+        foreach ($resources as $resource) {
+            if (isset($seen[$resource->id])) {
+                throw new InvalidPayloadException('Duplicate post batch resource');
+            }
+            $seen[$resource->id] = true;
+        }
+        if ($resources === []) {
+            return [];
+        }
+
+        $surface = $this->app->make(Operations::class)->surface($handle);
+        $host = $this->app->make(OperationHandles::class)->resolveTarget(handle: $handle, target: $this->host($handle));
+        if (! $host->read->canRead() || ($host->read->expiresAt !== null && $host->read->expiresAt <= new \DateTimeImmutable('now'))) {
+            return [];
+        }
+
+        $authorizer = $this->app->make(ActionAuthorizer::class);
+        $eligibleRefs = [];
+        foreach ($resources as $resource) {
+            if ($resource->kind !== ResourceKind::Post || ! $resource->panel->equals($handle->surface->panel)) {
+                continue;
+            }
+            if (! $authorizer->decide(new ActionRequest(actor: $handle->actor, action: 'posts.read', surface: $handle->surface, resource: $resource))->isAllowed()) {
+                continue;
+            }
+            $eligibleRefs[$resource->id] = $resource;
+        }
+        if ($eligibleRefs === []) {
+            return [];
+        }
+
+        $surfaceDigest = hash('sha256', CanonicalJson::encode($handle->surface->toWire()));
+        $rows = [];
+        foreach ($this->table($handle, 'posts')
+            ->where($this->identity($handle))
+            ->where('surface_digest', $surfaceDigest)
+            ->whereIn('id', array_keys($eligibleRefs))
+            ->where('content_state', 'retained')
+            ->where('visibility', 'visible')
+            ->where('publication_state', PublicationState::Published->value)
+            ->get() as $raw) {
+            $columns = $this->columns($raw);
+            $rows[$this->text($columns, 'id')] = $columns;
+        }
+        if ($rows === []) {
+            return [];
+        }
+
+        $subjects = [];
+        foreach ($eligibleRefs as $id => $resource) {
+            if (! isset($rows[$id])) {
+                continue;
+            }
+            $subjects[] = new AudienceSubject(
+                key: $id,
+                spec: AudienceSpec::fromWire($this->object($this->text($rows[$id], 'audience'))),
+                author: null,
+                surface: $handle->surface,
+                installation: $handle->actor->installation,
+                surfaceArchived: $surface->lifecycle === SurfaceLifecycle::Archived,
+                archiveReaders: $handle->definition->archiveReaders,
+            );
+        }
+        if ($subjects === []) {
+            return [];
+        }
+
+        $verdicts = $this->app->make(AudienceGate::class)->readMany(viewer: $handle->actor, subjects: $subjects);
+        $now = new \DateTimeImmutable('now');
+        $candidates = [];
+        foreach ($eligibleRefs as $id => $resource) {
+            $verdict = $verdicts[$id] ?? null;
+            if (! isset($rows[$id]) || $verdict === null || ! $verdict->canRead()) {
+                continue;
+            }
+            $deadline = $verdict->expiresAt;
+            if ($host->read->expiresAt !== null && ($deadline === null || $host->read->expiresAt < $deadline)) {
+                $deadline = $host->read->expiresAt;
+            }
+            $combined = new AudienceVerdict(
+                $verdict->decision,
+                $verdict->reason,
+                $verdict->policyVersion,
+                $deadline,
+                [...$host->read->checkpoints, ...$verdict->checkpoints],
+            );
+            if (! $combined->isCurrent() || ($combined->expiresAt !== null && $combined->expiresAt <= $now)) {
+                continue;
+            }
+            try {
+                $candidates[$id] = [$this->view($handle, $resource, $rows[$id]), $rows[$id]];
+            } catch (PostException $exception) {
+                if (in_array($exception->problem(), [ProblemCode::ProviderUnavailable, ProblemCode::PayloadInvalid, ProblemCode::ConfigurationInvalid], true)) {
+                    throw $exception;
+                }
+            } catch (SocKitException) {
+                // Media denial filters individual items cleanly.
+            }
+        }
+        if ($candidates === []) {
+            return [];
+        }
+
+        $currentSurface = $this->app->make(Operations::class)->surface($handle);
+        $currentHost = $this->app->make(OperationHandles::class)->resolveTarget(handle: $handle, target: $this->host($handle));
+        if (! $currentHost->read->canRead() || $currentSurface->revision->value !== $surface->revision->value
+            || $currentSurface->privacyGeneration->value !== $surface->privacyGeneration->value || $currentSurface->lifecycle !== $surface->lifecycle
+            || $currentHost->generation !== $host->generation || ! $currentHost->privacyRevision->equals($host->privacyRevision)
+            || $currentHost->lifecycle !== $host->lifecycle) {
+            return [];
+        }
+
+        $recheckedRows = [];
+        foreach ($this->table($handle, 'posts')
+            ->where($this->identity($handle))
+            ->where('surface_digest', $surfaceDigest)
+            ->whereIn('id', array_keys($candidates))
+            ->where('content_state', 'retained')
+            ->where('visibility', 'visible')
+            ->where('publication_state', PublicationState::Published->value)
+            ->get() as $raw) {
+            $columns = $this->columns($raw);
+            $recheckedRows[$this->text($columns, 'id')] = $columns;
+        }
+        $recheckSubjects = [];
+        foreach (array_keys($candidates) as $id) {
+            if (! isset($recheckedRows[$id]) || $recheckedRows[$id] !== $candidates[$id][1]) {
+                continue;
+            }
+            $recheckSubjects[] = new AudienceSubject(
+                key: $id,
+                spec: AudienceSpec::fromWire($this->object($this->text($recheckedRows[$id], 'audience'))),
+                author: null,
+                surface: $handle->surface,
+                installation: $handle->actor->installation,
+                surfaceArchived: $currentSurface->lifecycle === SurfaceLifecycle::Archived,
+                archiveReaders: $handle->definition->archiveReaders,
+            );
+        }
+        if ($recheckSubjects === []) {
+            return [];
+        }
+        $recheckedVerdicts = $this->app->make(AudienceGate::class)->readMany(viewer: $handle->actor, subjects: $recheckSubjects);
+
+        $views = [];
+        foreach ($candidates as $id => [$view, $_]) {
+            $verdict = $recheckedVerdicts[$id] ?? null;
+            if (! isset($recheckedRows[$id]) || $verdict === null || ! $verdict->canRead() || ! $verdict->isCurrent()
+                || ($verdict->expiresAt !== null && $verdict->expiresAt <= $now)) {
+                continue;
+            }
+            $views[$id] = $view;
+        }
+
+        return $views;
     }
 
     /** @param array<string, mixed> $row */

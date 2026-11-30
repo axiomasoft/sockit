@@ -13,13 +13,14 @@ final class ReadinessCatalog
 {
     /** @param array<string, mixed> $physical
      * @return list<array{code:string, entity:string, component:mixed, step:string, path:string, action:string}> */
-    public function inspect(PDO $pdo, array $physical, string $digest): array
+    public function inspect(PDO $pdo, array $physical, string $digest, string $rlsMode = 'disabled'): array
     {
         $problems = [];
         $schema = SchemaValues::text(SchemaValues::map($physical['location'])['schema']);
         foreach (SchemaValues::map($physical['entities']) as $entity => $value) {
             $spec = SchemaValues::map($value);
-            $table = SnapshotDdl::qualified(schema: $schema, table: SchemaValues::text($spec['table']));
+            $tableName = SchemaValues::text($spec['table']);
+            $table = SnapshotDdl::qualified(schema: $schema, table: $tableName);
             $add = static function (string $code, string $path) use (&$problems, $entity, $spec): void {
                 $problems[] = ['code' => $code, 'entity' => $entity, 'component' => $spec['owner'], 'step' => 'catalog', 'path' => $path,
                     'action' => 'Restore the required frozen table/column/index/constraint and ownership from the consumer migration. Preserve host data; doctor performs no repairs.'];
@@ -33,7 +34,18 @@ final class ReadinessCatalog
                 continue;
             }
             $row = $rows[0];
-            if ($row['relkind'] !== 'r' || $row['relpersistence'] !== 'p' || $row['relrowsecurity'] !== false || $row['relforcerowsecurity'] !== false || $row['relispartition'] !== false || $row['triggers'] !== 0 || $row['rules'] !== 0) {
+            $baseIncompatible = $row['relkind'] !== 'r' || $row['relpersistence'] !== 'p' || $row['relispartition'] !== false || $row['triggers'] !== 0 || $row['rules'] !== 0;
+            if ($rlsMode === 'enforced') {
+                if ($baseIncompatible || $row['relrowsecurity'] !== true || $row['relforcerowsecurity'] !== true) {
+                    $add('SCHEMA_TABLE_INCOMPATIBLE', $table);
+                } else {
+                    $policies = $this->rows($pdo, 'SELECT count(*) AS total FROM pg_policies WHERE schemaname = ? AND tablename = ?', [$schema, $tableName]);
+                    $policyCount = $policies[0]['total'] ?? 0;
+                    if (! is_int($policyCount) && ! is_string($policyCount) || (int) $policyCount < 1) {
+                        $add('SCHEMA_RLS_POLICY_MISSING', $table);
+                    }
+                }
+            } elseif ($baseIncompatible || $row['relrowsecurity'] !== false || $row['relforcerowsecurity'] !== false) {
                 $add('SCHEMA_TABLE_INCOMPATIBLE', $table);
             }
             $receipt = $row['receipt'];

@@ -10,7 +10,9 @@ use SocKit\Configuration\Exceptions\InvalidConfigurationException;
 use SocKit\Modules\Contracts\ModuleSettingsSchema;
 use SocKit\Modules\Exceptions\InvalidModuleException;
 use SocKit\Operations\Contracts\OutboxConsumer;
+use SocKit\Operations\Contracts\OutboxResourceGuard;
 use SocKit\Schema\Contracts\SchemaContribution;
+use SocKit\Support\Enums\ResourceKind;
 use SocKit\Surfaces\Contracts\TargetResolver;
 
 #[Spi(kind: SpiKind::Call, since: '1.0')]
@@ -30,6 +32,29 @@ final class ModuleRegistrar
 
     /** @var array<string, class-string<OutboxConsumer>> */
     private array $consumers = [];
+
+    /** @var array<string, class-string<OutboxResourceGuard>> */
+    private array $outboxGuards = [];
+
+    public function outboxResourceGuard(string $kind, string $guard): self
+    {
+        $this->mutable();
+        if (ResourceKind::tryFrom($kind) === null || ! is_subclass_of($guard, OutboxResourceGuard::class) || ! new \ReflectionClass($guard)->isInstantiable()) {
+            $this->fail(key: 'outbox_guards.'.$kind, rule: 'MODULE_OUTBOX_GUARD_INVALID');
+        }
+        if (isset($this->outboxGuards[$kind])) {
+            $this->fail(key: 'outbox_guards.'.$kind, rule: 'MODULE_OUTBOX_GUARD_DUPLICATE');
+        }
+        $this->outboxGuards[$kind] = $guard;
+
+        return $this;
+    }
+
+    /** @return array<string, class-string<OutboxResourceGuard>> */
+    public function outboxGuards(): array
+    {
+        return $this->outboxGuards;
+    }
 
     public function outboxConsumer(string $id, string $consumer): self
     {

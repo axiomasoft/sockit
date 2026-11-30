@@ -1,0 +1,287 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Config\Repository;
+use Illuminate\Foundation\Application;
+use Illuminate\Support\Facades\DB;
+use SocKit\Audience\AudienceEvaluator;
+use SocKit\Audience\AudienceGate;
+use SocKit\Audience\Contracts\ActionAuthorizer;
+use SocKit\Audience\Contracts\AudienceResolver;
+use SocKit\Audience\Data\AudienceSpec;
+use SocKit\Audience\Data\AuthorizationDecision;
+use SocKit\Configuration\SocKitConfig;
+use SocKit\Errors\Enums\ProblemCode;
+use SocKit\Groups\Data\GroupCommand;
+use SocKit\Groups\Enums\JoinPolicy;
+use SocKit\Groups\Groups;
+use SocKit\Groups\GroupsServiceProvider;
+use SocKit\Modules\Modules;
+use SocKit\Operations\Contracts\MutationAuthorityFence;
+use SocKit\Operations\Contracts\OutboxConsumer;
+use SocKit\Operations\Contracts\OutboxResourceGuard;
+use SocKit\Operations\Data\CommandEnvelope;
+use SocKit\Operations\Data\DeliveryResult;
+use SocKit\Operations\Data\EventEnvelope;
+use SocKit\Operations\Data\OperationHandle;
+use SocKit\Operations\Enums\ReplayMode;
+use SocKit\Operations\Internal\Outbox\OutboxStore;
+use SocKit\Operations\Internal\Storage\OwnerStorage;
+use SocKit\Operations\OperationHandles;
+use SocKit\Operations\OutboxRelay;
+use SocKit\Panels\Data\PanelId;
+use SocKit\Panels\Panel;
+use SocKit\Panels\PanelDefinitions;
+use SocKit\Panels\PanelProvider;
+use SocKit\Posts\Data\PostCommand;
+use SocKit\Posts\Posts;
+use SocKit\Posts\PostsServiceProvider;
+use SocKit\Reactions\Data\ReactionCommand;
+use SocKit\Reactions\Reactions;
+use SocKit\Reactions\ReactionsServiceProvider;
+use SocKit\Schema\PanelSchemaCompiler;
+use SocKit\Schema\SnapshotRenderer;
+use SocKit\SocKitServiceProvider;
+use SocKit\Support\Data\CommandKey;
+use SocKit\Support\Data\CommandNamespace;
+use SocKit\Support\Data\HostEntityRef;
+use SocKit\Support\Data\ResourceRef;
+use SocKit\Support\Data\Revision;
+use SocKit\Support\Enums\ResourceKind;
+use SocKit\Support\Ids;
+use SocKit\Surfaces\Contracts\TargetResolver;
+use SocKit\Surfaces\Data\Incarnation;
+use SocKit\Surfaces\Data\TargetRef;
+use SocKit\Surfaces\Surface;
+use SocKit\Surfaces\SurfaceInstances;
+use SocKit\Surfaces\SurfaceProvider;
+use SocKit\Tests\Fixtures\Runtime\EnvelopeAuthority;
+use SocKit\Tests\Fixtures\Runtime\EnvelopeAuthorityFence;
+use SocKit\Tests\Fixtures\Runtime\EnvelopeTarget;
+use SocKit\Tests\Fixtures\Runtime\OutboxModule;
+use SocKit\Tests\Fixtures\Runtime\RuntimeDatabase;
+use SocKit\Tests\Fixtures\Runtime\RuntimeScenario;
+use SocKit\Tests\Fixtures\Runtime\SqlInboxConsumer;
+use SocKit\Tests\Fixtures\Schema\LoadedSnapshot;
+use SocKit\Tests\Fixtures\Schema\SnapshotFixture;
+use SocKit\Tests\Integration\Support\PgTarget;
+use SocKit\Tests\Unit\Audience\Support\Scenario;
+
+it('relays posts.*, groups.*, and reactions.* events without quarantine and rejects forged or guard-denied cross-resource events', function (): void {
+    $delivered = [];
+    $app = new Application;
+    $app->instance('config', new Repository(['sockit' => [
+        'events' => ['source_generation' => '1', 'lease_seconds' => 10, 'retry_seconds' => 1, 'max_attempts' => 3],
+        'panels' => [new class extends PanelProvider
+        {
+            public function panel(Panel $panel): Panel
+            {
+                return $panel->id('acme.a')->hostTypes('article')->connection('owner_a')->schema('panel_a')->prefix('a_')
+                    ->modules('acme.runtime', 'sockit.posts', 'sockit.groups', 'sockit.reactions');
+            }
+        }::class],
+        'surfaces' => [new class extends SurfaceProvider
+        {
+            public function surface(Surface $surface): Surface
+            {
+                return $surface->panel(new PanelId('acme.a'))->kind('acme.runtime')->host('article')->archiveReaders()
+                    ->features('posts', 'groups', 'reactions');
+            }
+        }::class],
+        'modules' => [
+            'enabled' => ['acme.runtime', 'sockit.posts', 'sockit.groups', 'sockit.reactions'],
+            'settings' => [
+                'sockit.posts' => ['feed_keys' => ['current' => base64_encode(str_repeat('k', 32))], 'feed_key' => 'current'],
+            ],
+        ],
+    ]]));
+    $app->register(SocKitServiceProvider::class);
+    $app->register(PostsServiceProvider::class);
+    $app->register(GroupsServiceProvider::class);
+    $app->register(ReactionsServiceProvider::class);
+    Modules::add($app, OutboxModule::class);
+    $app->boot();
+
+    $db = new RuntimeDatabase($app);
+    $previousDb = DB::getFacadeRoot();
+    DB::swap($db->capsule->getDatabaseManager());
+    $fake = RuntimeScenario::trust($app);
+    $evaluator = $app->make(AudienceEvaluator::class);
+    $app->instance(AudienceResolver::class, $evaluator);
+    $app->instance(AudienceGate::class, new AudienceGate(resolver: $evaluator, surfacePolicy: $fake->surfaces));
+    $connection = $db->capsule->getConnection('owner_a');
+    $target = new EnvelopeTarget($connection);
+    $authority = new EnvelopeAuthority($connection);
+    $fence = new EnvelopeAuthorityFence($connection);
+    $app->instance(TargetResolver::class, $target);
+    $app->instance(ActionAuthorizer::class, $authority);
+    $app->instance(MutationAuthorityFence::class, $fence);
+
+    $recordDelivery = static function (string $eventType) use (&$delivered): void {
+        $delivered[] = $eventType;
+    };
+    $app->bind(SqlInboxConsumer::class, static fn () => new class($recordDelivery) implements OutboxConsumer
+    {
+        /** @param Closure(string): void $record */
+        public function __construct(private Closure $record) {}
+
+        public function consume(EventEnvelope $event, ReplayMode $mode): DeliveryResult
+        {
+            ($this->record)($event->eventType);
+
+            return DeliveryResult::confirmed();
+        }
+    });
+
+    try {
+        $db->owner->exec('CREATE SCHEMA panel_a');
+        $panel = $app->make(PanelDefinitions::class)->all()['acme.a'];
+        $schema = new PanelSchemaCompiler()->compile(panel: $panel, components: $app->make(Modules::class)->schemaComponents());
+        $config = Scenario::object($connection->getConfig());
+        $observed = PgTarget::query($db->owner, 'SELECT host(inet_server_addr()) AS host, inet_server_port() AS port')->fetch(PDO::FETCH_ASSOC);
+        $path = SnapshotFixture::file(new SnapshotRenderer()->render(schema: $schema, connection: $connection, deployment: ['cluster' => 'owned_pg', 'endpoint' => ['host' => $config['host'], 'port' => $config['port']], 'aliases' => [$observed]]));
+        try {
+            new LoadedSnapshot($path)->up();
+        } finally {
+            unlink($path);
+        }
+
+        $db->owner->exec('CREATE TABLE panel_a.driver_envelope_authority (allowed boolean NOT NULL, generation bigint NOT NULL DEFAULT 1)');
+        $db->owner->exec('INSERT INTO panel_a.driver_envelope_authority (allowed) VALUES (true)');
+        $db->owner->exec('CREATE TABLE panel_a.driver_envelope_targets (id text PRIMARY KEY, incarnation bigint NOT NULL, generation text NOT NULL, privacy bigint NOT NULL, visible boolean NOT NULL, lifecycle text NOT NULL, held boolean NOT NULL)');
+        $db->owner->exec("INSERT INTO panel_a.driver_envelope_targets VALUES ('42',1,'1',1,true,'live',false)");
+
+        $surface = RuntimeScenario::surface('acme.a');
+        $actor = RuntimeScenario::actor();
+        $fake->actors->register($actor);
+        $fake->surfaces->allow($actor, $surface);
+        $fake->surfaces->containment($actor, $surface, AudienceSpec::direct($actor->actor ?? throw new RuntimeException('missing')), AuthorizationDecision::allow('fixture.ok'));
+        $handle = $app->make(OperationHandles::class)->forSurface($surface);
+
+        /** @var OutboxRelay $relay */
+        $relay = $app->make(OutboxRelay::class);
+
+        $surfaces = $app->make(SurfaceInstances::class);
+        expect($surfaces->create($handle, new CommandEnvelope(
+            key: new CommandKey('outbox.surface.init.0001'),
+            namespace: new CommandNamespace($handle->actor->installation, $surface->panel, 'host.client', 'sockit.surfaces.create'),
+            digest: $surfaces->digest($handle, 'create'),
+        ))->isSuccess())->toBeTrue();
+        $surfaceInitDeliveries = $relay->poll($handle);
+        expect($surfaceInitDeliveries)->toHaveCount(1)
+            ->and($surfaceInitDeliveries[0]->status)->toBe('confirmed', json_encode($surfaceInitDeliveries, JSON_THROW_ON_ERROR));
+        $delivered = [];
+
+        $posts = $app->make(Posts::class);
+        $postCreate = new PostCommand(surface: $surface, body: 'Outbox post body', audience: AudienceSpec::direct($actor->actor ?? throw new RuntimeException('missing')), publish: true);
+        $postRes = $posts->create($handle, $postCreate, new CommandEnvelope(
+            key: new CommandKey('outbox.post.create.0001'),
+            namespace: new CommandNamespace($handle->actor->installation, $surface->panel, 'host.client', 'posts.create'),
+            digest: $posts->digest($handle, $postCreate),
+        ));
+        expect($postRes->isPublished())->toBeTrue();
+        $postRef = $postRes->operation->resource ?? throw new RuntimeException('missing post ref');
+
+        $postEdit = new PostCommand(surface: $surface, body: 'Outbox post edited', audience: $postCreate->audience, publish: true, resource: $postRef);
+        expect($posts->edit($handle, $postEdit, new CommandEnvelope(
+            key: new CommandKey('outbox.post.edit.000002'),
+            namespace: new CommandNamespace($handle->actor->installation, $surface->panel, 'host.client', 'posts.edit'),
+            digest: $posts->digest($handle, $postEdit, new Revision(1)),
+            expectedRevision: new Revision(1),
+        ))->isPublished())->toBeTrue();
+
+        $groups = $app->make(Groups::class);
+        $groupCmd = new GroupCommand(joinPolicy: JoinPolicy::Auto, name: 'Outbox Group');
+        $groupRes = $groups->create($handle, $groupCmd, new CommandEnvelope(
+            key: new CommandKey('outbox.group.create.001'),
+            namespace: new CommandNamespace($handle->actor->installation, $surface->panel, 'host.client', 'groups.create'),
+            digest: $groups->digest($handle, $groupCmd),
+        ));
+        expect($groupRes->isSuccess())->toBeTrue();
+
+        $reactions = $app->make(Reactions::class);
+        $reactionTarget = new TargetRef(host: new HostEntityRef('article', '42'), incarnation: new Incarnation(1));
+        $reactionCmd = new ReactionCommand(surface: $surface, target: $reactionTarget, kind: 'like');
+        expect($reactions->add($handle, $reactionCmd, new CommandEnvelope(
+            key: new CommandKey('outbox.reaction.add.0001'),
+            namespace: new CommandNamespace($handle->actor->installation, $surface->panel, 'host.client', 'reactions.add'),
+            digest: $reactions->digest($handle, $reactionCmd, 'add'),
+        ))->isSuccess())->toBeTrue();
+
+        $results = $relay->poll($handle);
+        expect($results)->toHaveCount(4);
+        foreach ($results as $delivery) {
+            expect($delivery->status)->toBe('confirmed', json_encode($results, JSON_THROW_ON_ERROR))
+                ->and($delivery->isSuccess())->toBeTrue();
+        }
+        expect($delivered)->toBe(['posts.published', 'posts.edited', 'groups.created', 'reactions.added']);
+
+        // Append a forged cross-resource event referencing a non-existent Post UUID.
+        $forgedRef = new ResourceRef(panel: $surface->panel, kind: ResourceKind::Post, id: Ids::uuid7());
+        $ownerConn = $app->make(OwnerStorage::class)->forHandle($handle);
+        $outboxStore = new OutboxStore(owner: $ownerConn, config: $app->make(SocKitConfig::class)->events);
+        $ownerConn->transaction(function () use ($outboxStore, $handle, $actor, $forgedRef): void {
+            $outboxStore->append(
+                event: new EventEnvelope(
+                    eventId: Ids::uuid7(),
+                    sourceInstallation: $handle->actor->installation,
+                    panel: $handle->surface->panel,
+                    sourceGeneration: '1',
+                    surface: $handle->surface,
+                    sourceRevision: new Revision(1),
+                    privacyRevision: new Revision(1),
+                    eventType: 'posts.published',
+                    occurredAt: new DateTimeImmutable('now', new DateTimeZone('UTC')),
+                    payload: ['post' => $forgedRef],
+                    audience: AudienceSpec::direct($actor->actor ?? throw new RuntimeException('missing')),
+                ),
+                consumers: ['acme.inbox'],
+            );
+        });
+
+        $forgedResults = $relay->poll($handle);
+        expect($forgedResults)->toHaveCount(1)
+            ->and($forgedResults[0]->status)->toBe('quarantine')
+            ->and($forgedResults[0]->problem)->toBe(ProblemCode::ContentHidden);
+
+        // Bind an explicit host OutboxResourceGuard SPI that denies a legitimate post.
+        $app->instance(OutboxResourceGuard::class, new class implements OutboxResourceGuard
+        {
+            public function allows(OperationHandle $handle, EventEnvelope $event, string $key, ResourceRef $resource): bool
+            {
+                return false;
+            }
+        });
+        $ownerConn->transaction(function () use ($outboxStore, $handle, $actor, $postRef): void {
+            $outboxStore->append(
+                event: new EventEnvelope(
+                    eventId: Ids::uuid7(),
+                    sourceInstallation: $handle->actor->installation,
+                    panel: $handle->surface->panel,
+                    sourceGeneration: '1',
+                    surface: $handle->surface,
+                    sourceRevision: new Revision(2),
+                    privacyRevision: new Revision(2),
+                    eventType: 'posts.published',
+                    occurredAt: new DateTimeImmutable('now', new DateTimeZone('UTC')),
+                    payload: ['post' => $postRef],
+                    audience: AudienceSpec::direct($actor->actor ?? throw new RuntimeException('missing')),
+                ),
+                consumers: ['acme.inbox'],
+            );
+        });
+        $guardDeniedResults = $relay->poll($handle);
+        expect($guardDeniedResults)->toHaveCount(1)
+            ->and($guardDeniedResults[0]->status)->toBe('quarantine')
+            ->and($guardDeniedResults[0]->problem)->toBe(ProblemCode::ContentHidden);
+    } finally {
+        $db->cleanup();
+        if ($previousDb !== null) {
+            DB::swap($previousDb);
+        } else {
+            DB::clearResolvedInstance('db');
+        }
+        $app->flush();
+    }
+});

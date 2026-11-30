@@ -19,6 +19,7 @@ use SocKit\Posts\Data\PostResult;
 use SocKit\Posts\Data\PostTransition;
 use SocKit\Posts\Data\PostView;
 use SocKit\Posts\Enums\PublicationState;
+use SocKit\Posts\Internal\PostEraseMutation;
 use SocKit\Posts\Internal\PostFeed;
 use SocKit\Posts\Internal\PostLifecycleMutation;
 use SocKit\Posts\Internal\PostMutation;
@@ -76,6 +77,45 @@ final readonly class Posts
         return $store->guardedView(handle: $handle, resource: $resource);
     }
 
+    /** Batch read using AudienceGate::readMany() while enforcing full per-post surface, target, and revision guards.
+     * @param list<ResourceRef> $resources
+     * @return array<string, PostView> */
+    public function readMany(OperationHandle $handle, array $resources): array
+    {
+        $store = new PostStore($this->app);
+
+        return $store->guardedViewMany(handle: $handle, resources: $resources);
+    }
+
+    public function eraseDigest(OperationHandle $handle, ResourceRef $resource, Revision $expectedRevision): PayloadDigest
+    {
+        return $this->operations->digest(handle: $handle, mutation: new PostEraseMutation($this->app, $resource), expectedRevision: $expectedRevision);
+    }
+
+    /** Atomically erase a post and redact all historical revision bodies, media refs, and reasons while preserving audit history. */
+    public function erase(OperationHandle $handle, ResourceRef $resource, ?CommandEnvelope $command = null): PostResult
+    {
+        try {
+            if ($command === null) {
+                $store = new PostStore($this->app);
+                $row = $store->retained(handle: $handle, resource: $resource, allowDeleted: true);
+                $revision = new Revision($store->integer($row, 'revision'));
+                $command = new CommandEnvelope(
+                    key: new CommandKey('posts.erase.'.$resource->id.'.v'.$revision->value),
+                    namespace: new CommandNamespace(installation: $handle->actor->installation, panel: $handle->surface->panel, integration: 'sockit.posts.erase', commandType: 'posts.erase'),
+                    digest: $this->eraseDigest(handle: $handle, resource: $resource, expectedRevision: $revision),
+                    expectedRevision: $revision,
+                );
+            } elseif ($command->expectedRevision === null) {
+                return new PostResult(OperationResult::rejected(ProblemCode::PayloadInvalid), null);
+            }
+
+            return $this->result($handle, $this->operations->execute(handle: $handle, command: $command, mutation: new PostEraseMutation($this->app, $resource)));
+        } catch (\Throwable $error) {
+            return new PostResult(OperationResult::rejected($error instanceof ProvidesProblem ? $error->problem() : ProblemCode::ProviderUnavailable), null);
+        }
+    }
+
     /** Current sampled reads, never a historical snapshot. Refresh to see new publications above the cursor. */
     public function feed(OperationHandle $handle, FeedQuery $query): FeedPage
     {
@@ -94,7 +134,7 @@ final readonly class Posts
     {
         try {
             new PostStore($this->app)->outside($handle);
-            if (! in_array($namespace->commandType, ['posts.create', 'posts.edit', 'posts.publish', 'posts.hold', 'posts.reject', 'posts.hide', 'posts.restore', 'posts.delete', 'posts.audience'], true)) {
+            if (! in_array($namespace->commandType, ['posts.create', 'posts.edit', 'posts.publish', 'posts.hold', 'posts.reject', 'posts.hide', 'posts.restore', 'posts.delete', 'posts.erase', 'posts.audience'], true)) {
                 return new PostResult(OperationResult::rejected(ProblemCode::PayloadInvalid), null);
             }
             $result = $this->operations->lookup(handle: $handle, namespace: $namespace, key: $key);

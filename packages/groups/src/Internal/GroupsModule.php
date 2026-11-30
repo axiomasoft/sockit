@@ -8,6 +8,7 @@ use Packman\Attributes\Internal;
 use SocKit\Modules\Contracts\Module;
 use SocKit\Modules\ModuleManifest;
 use SocKit\Modules\ModuleRegistrar;
+use SocKit\Support\Enums\ResourceKind;
 
 #[Internal]
 final class GroupsModule implements Module
@@ -21,6 +22,7 @@ final class GroupsModule implements Module
     {
         $registrar->feature('groups')->settings(GroupsSettings::class)->schema(InitialSchema::class)
             ->target(alias: 'group', resolver: GroupTarget::class)
-            ->target(alias: 'sockit.group', resolver: GroupTarget::class);
+            ->target(alias: 'sockit.group', resolver: GroupTarget::class)
+            ->outboxResourceGuard(kind: ResourceKind::Group->value, guard: GroupOutboxGuard::class);
     }
 }

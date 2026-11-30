@@ -28,7 +28,7 @@ PHPFILE;
     $files->put(path: $root.'/config/sockit.php', contents: '<?php return '.var_export($config, true).';');
     $console = dirname(__DIR__, 2).'/Fixtures/Panels/console.php';
     $run = static function (string $command) use ($root, $console): string {
-        $process = new Process([PHP_BINARY, $console, $root, $command], env: ['APP_ENV' => 'testing', 'APP_CONFIG_CACHE' => $root.'/bootstrap/cache/config.php']);
+        $process = new Process([PHP_BINARY, $console, $root, $command], env: ['APP_ENV' => 'testing', 'DB_CONNECTION' => 'pgsql', 'APP_CONFIG_CACHE' => $root.'/bootstrap/cache/config.php']);
         $process->mustRun();
 
         return $process->getOutput();

@@ -192,11 +192,15 @@ final readonly class Posts
         foreach ($surfaceGroups as $group) {
             try {
                 $handle = $handles->forSurface($group['surface']);
+                if ($handle->actor != $actor) {
+                    throw new ActorContextMismatchException('Supplied actor context does not match the current trusted actor');
+                }
                 foreach ($store->guardedViewMany(handle: $handle, resources: $group['refs']) as $id => $view) {
                     $collected[$id] = $view;
                 }
             } catch (PostException|SocKitException $exception) {
-                if (in_array($exception->problem(), [ProblemCode::ProviderUnavailable, ProblemCode::PayloadInvalid, ProblemCode::ConfigurationInvalid], true)) {
+                if ($exception instanceof ActorContextMismatchException
+                    || in_array($exception->problem(), [ProblemCode::ProviderUnavailable, ProblemCode::PayloadInvalid, ProblemCode::ConfigurationInvalid], true)) {
                     throw $exception;
                 }
             }

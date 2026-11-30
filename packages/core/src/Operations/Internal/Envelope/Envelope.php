@@ -48,6 +48,7 @@ use SocKit\Support\Data\HostEntityRef;
 use SocKit\Support\Data\PayloadDigest;
 use SocKit\Support\Data\ResourceRef;
 use SocKit\Support\Data\Revision;
+use SocKit\Support\Data\WireVersion;
 use SocKit\Support\Enums\ResourceKind;
 use SocKit\Support\Ids;
 use SocKit\Surfaces\Data\Incarnation;
@@ -138,6 +139,9 @@ final readonly class Envelope
                     }
                     $current = $surfaces->lock();
                     $store = new OutboxStore(owner: $owner, config: $this->app->make(SocKitConfig::class)->events);
+                    $contentOwned = in_array($effect->value->resource->kind, [ResourceKind::Post, ResourceKind::Group], true);
+                    $revision = $receipt->revision ?? throw new EnvelopeException(ProblemCode::PayloadInvalid);
+                    $targetPrivacy = $contentOwned ? $target?->privacyRevision : null;
                     foreach ($effect->value->events as $proposal) {
                         foreach ($proposal->refs as $ref) {
                             if ($ref != $effect->value->resource && $ref != $current->resource()) {
@@ -146,13 +150,10 @@ final readonly class Envelope
                         }
                         $store->append(event: new EventEnvelope(eventId: Ids::uuid7(), sourceInstallation: $handle->actor->installation, panel: $handle->surface->panel,
                             sourceGeneration: $this->app->make(SocKitConfig::class)->events->sourceGeneration, surface: $handle->surface,
-                            sourceRevision: $receipt->revision ?? throw new EnvelopeException(ProblemCode::PayloadInvalid),
-                            // Content owners conservatively invalidate on every immutable revision.
-                            // The host target's privacy version cannot describe the resulting content.
-                            privacyRevision: in_array($effect->value->resource->kind, [ResourceKind::Post, ResourceKind::Group], true)
-                                ? ($receipt->revision ?? throw new EnvelopeException(ProblemCode::PayloadInvalid)) : ($target?->privacyRevision ?: $current->privacyGeneration),
+                            sourceRevision: $revision, privacyRevision: $contentOwned ? $revision : ($target->privacyRevision ?? $current->privacyGeneration),
                             eventType: $proposal->type, occurredAt: new DateTimeImmutable('now', new DateTimeZone('UTC')), payload: $proposal->refs,
-                            audience: $request->proposedAudience ?? $request->subject->spec, target: $request->target), consumers: $consumers);
+                            audience: $request->proposedAudience ?? $request->subject->spec, target: $request->target,
+                            version: new WireVersion(major: 1, minor: $targetPrivacy === null ? 0 : 1), targetPrivacyRevision: $targetPrivacy), consumers: $consumers);
                     }
                 });
             // A unique-conflict wait may have outlived authority. Re-resolve only AFTER our tx ends.
@@ -425,7 +426,7 @@ final readonly class Envelope
     {
         return CanonicalJson::encode(['surface' => $handle->surface->toWire(), 'installation' => $handle->actor->installation->id, 'digest' => $command->digest->value,
             'action' => $request->action, 'intent' => $request->intent, 'key' => $request->subject->key, 'spec' => $request->subject->spec->toWire(),
-            'author' => $request->subject->author?->toWire(), 'resource' => $request->resource?->toWire(),
+            'author' => $request->subject->author?->toWire(), ...($request->resource === null ? [] : ['resource' => $request->resource->toWire()]),
             'proposed' => $request->proposedAudience?->toWire(), 'target' => $request->target?->toWire(), 'target_generation' => $target?->generation, 'target_privacy' => $target?->privacyRevision->value]);
     }
 

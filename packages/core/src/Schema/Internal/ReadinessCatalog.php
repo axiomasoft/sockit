@@ -165,24 +165,14 @@ final class ReadinessCatalog
 
     private function resolveEnforcedRole(PDO $pdo, ?string $rlsRole): ?string
     {
-        if ($rlsRole !== null) {
-            $rows = $this->rows($pdo, 'SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = ?', [$rlsRole]);
-            if ($rows === [] || $rows[0]['rolsuper'] !== false || $rows[0]['rolbypassrls'] !== false) {
-                return null;
-            }
-
-            return SchemaValues::text($rows[0]['rolname']);
-        }
-
-        $rows = $this->rows($pdo, 'SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user', []);
-        if ($rows === []) {
-            return null;
-        }
-        if ($rows[0]['rolsuper'] === false && $rows[0]['rolbypassrls'] !== false) {
+        $rows = $rlsRole === null
+            ? $this->rows($pdo, 'SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user', [])
+            : $this->rows($pdo, 'SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = ?', [$rlsRole]);
+        if ($rows === [] || $rows[0]['rolsuper'] !== false || $rows[0]['rolbypassrls'] !== false) {
             return null;
         }
 
-        return $rows[0]['rolsuper'] === true ? 'public' : SchemaValues::text($rows[0]['rolname']);
+        return SchemaValues::text($rows[0]['rolname']);
     }
 
     /**
@@ -198,17 +188,15 @@ final class ReadinessCatalog
         $policiesByTable = [];
         foreach ($pendingRls as $tableName => $entry) {
             $sql = "SELECT policyname, permissive, cmd, qual, with_check,
-                CASE WHEN CAST(? AS text) = 'public' THEN ('public' = ANY(roles))
-                     ELSE ('public' = ANY(roles) OR EXISTS (
+                ('public' = ANY(roles) OR EXISTS (
                          SELECT 1 FROM unnest(roles) AS r(role_name)
                          WHERE r.role_name <> 'public'
                            AND EXISTS (SELECT 1 FROM pg_roles pr WHERE pr.rolname = r.role_name)
                            AND pg_has_role(CAST(? AS name), r.role_name, 'USAGE')
-                     ))
-                END AS applies_to_role
+                )) AS applies_to_role
                 FROM pg_policies WHERE schemaname = ? AND tablename = ?";
             $policiesByTable[$tableName] = array_values(array_filter(
-                $this->rows($pdo, $sql, [$effectiveRole, $effectiveRole, $schema, $tableName]),
+                $this->rows($pdo, $sql, [$effectiveRole, $schema, $tableName]),
                 static fn (array $policy): bool => $policy['applies_to_role'] === true
                     && strtoupper(SchemaValues::text($policy['permissive'])) === 'PERMISSIVE',
             ));
@@ -227,7 +215,7 @@ final class ReadinessCatalog
                     tableName: $tableName,
                     columns: $entry['columns'],
                     policies: $policiesByTable[$tableName],
-                    verifiedTables: $verified,
+                    verifiedParents: $this->verifiedParentKeys($schema, $entry['spec'], $verified),
                 );
                 if ($status === 'verified') {
                     $verified[$tableName] = true;
@@ -255,16 +243,40 @@ final class ReadinessCatalog
     }
 
     /**
+     * @param  array<string, mixed>  $spec
+     * @param  array<string, true>  $verified
+     * @return array<string, list<array<string, string>>>
+     */
+    private function verifiedParentKeys(string $schema, array $spec, array $verified): array
+    {
+        $parents = [];
+        foreach (SchemaValues::map($spec['foreign_keys']) as $value) {
+            $key = SchemaValues::map($value);
+            $parent = SchemaValues::text($key['table']);
+            if ($key['schema'] !== $schema || ! isset($verified[$parent])) {
+                continue;
+            }
+            $columns = $key['columns'];
+            $references = $key['references'];
+            if (is_array($columns) && is_array($references) && $columns !== [] && count($columns) === count($references)) {
+                $parents[$parent][] = array_combine(array_map(SchemaValues::text(...), $columns), array_map(SchemaValues::text(...), $references));
+            }
+        }
+
+        return $parents;
+    }
+
+    /**
      * @param  list<string>  $columns
      * @param  list<array<string, mixed>>  $policies
-     * @param  array<string, true>  $verifiedTables
+     * @param  array<string, list<array<string, string>>>  $verifiedParents
      */
     private function evaluateTablePolicies(
         string $schema,
         string $tableName,
         array $columns,
         array $policies,
-        array $verifiedTables,
+        array $verifiedParents,
     ): string {
         if ($policies === []) {
             return 'SCHEMA_RLS_POLICY_MISSING';
@@ -278,9 +290,9 @@ final class ReadinessCatalog
             $qual = $policy['qual'];
             $withCheck = $policy['with_check'];
 
-            $qualValid = is_string($qual) && RlsPredicateAnalyzer::isValid($qual, $schema, $tableName, $columns, $verifiedTables);
-            $checkOk = $withCheck === null || (is_string($withCheck) && RlsPredicateAnalyzer::isValid($withCheck, $schema, $tableName, $columns, $verifiedTables));
-            $insertCheckValid = is_string($withCheck) && RlsPredicateAnalyzer::isValid($withCheck, $schema, $tableName, $columns, $verifiedTables);
+            $qualValid = is_string($qual) && RlsPredicateAnalyzer::isValid($qual, $schema, $tableName, $columns, $verifiedParents);
+            $insertCheckValid = is_string($withCheck) && RlsPredicateAnalyzer::isValid($withCheck, $schema, $tableName, $columns, $verifiedParents);
+            $checkOk = $withCheck === null || $insertCheckValid;
 
             $policyValid = match ($cmd) {
                 'ALL', 'UPDATE' => $qualValid && $checkOk,

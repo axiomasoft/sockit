@@ -268,29 +268,18 @@ final readonly class PostStore
         }
 
         $verdicts = $this->app->make(AudienceGate::class)->readMany(viewer: $handle->actor, subjects: $subjects);
-        $now = new \DateTimeImmutable('now');
         $candidates = [];
         foreach ($eligibleRefs as $id => $resource) {
             $verdict = $verdicts[$id] ?? null;
             if (! isset($rows[$id]) || $verdict === null || ! $verdict->canRead()) {
                 continue;
             }
-            $deadline = $verdict->expiresAt;
-            if ($host->read->expiresAt !== null && ($deadline === null || $host->read->expiresAt < $deadline)) {
-                $deadline = $host->read->expiresAt;
-            }
-            $combined = new AudienceVerdict(
-                $verdict->decision,
-                $verdict->reason,
-                $verdict->policyVersion,
-                $deadline,
-                [...$host->read->checkpoints, ...$verdict->checkpoints],
-            );
-            if (! $combined->isCurrent() || ($combined->expiresAt !== null && $combined->expiresAt <= $now)) {
+            $admission = $verdict->withEvidence($host->read);
+            if (! $admission->isCurrent()) {
                 continue;
             }
             try {
-                $candidates[$id] = [$this->view($handle, $resource, $rows[$id]), $rows[$id]];
+                $candidates[$id] = [$this->view($handle, $resource, $rows[$id]), $admission];
             } catch (PostException $exception) {
                 if (in_array($exception->problem(), [ProblemCode::ProviderUnavailable, ProblemCode::PayloadInvalid, ProblemCode::ConfigurationInvalid], true)) {
                     throw $exception;
@@ -331,7 +320,7 @@ final readonly class PostStore
         }
         $recheckSubjects = [];
         foreach (array_keys($candidates) as $id) {
-            if (! isset($recheckedRows[$id]) || $recheckedRows[$id] !== $candidates[$id][1]) {
+            if (! isset($recheckedRows[$id]) || $recheckedRows[$id] !== $rows[$id]) {
                 continue;
             }
             if (! $authorizer->decide(new ActionRequest(actor: $handle->actor, action: 'posts.read', surface: $handle->surface, resource: $eligibleRefs[$id]))->isAllowed()) {
@@ -351,26 +340,10 @@ final readonly class PostStore
             return [];
         }
         $recheckedVerdicts = $this->app->make(AudienceGate::class)->readMany(viewer: $handle->actor, subjects: $recheckSubjects);
-        $finalNow = new \DateTimeImmutable('now');
-
         $views = [];
-        foreach ($candidates as $id => [$view, $_]) {
+        foreach ($candidates as $id => [$view, $admission]) {
             $verdict = $recheckedVerdicts[$id] ?? null;
-            if (! isset($recheckedRows[$id]) || $verdict === null || ! $verdict->canRead()) {
-                continue;
-            }
-            $deadline = $verdict->expiresAt;
-            if ($currentHost->read->expiresAt !== null && ($deadline === null || $currentHost->read->expiresAt < $deadline)) {
-                $deadline = $currentHost->read->expiresAt;
-            }
-            $combined = new AudienceVerdict(
-                $verdict->decision,
-                $verdict->reason,
-                $verdict->policyVersion,
-                $deadline,
-                [...$currentHost->read->checkpoints, ...$verdict->checkpoints],
-            );
-            if (! $combined->isCurrent() || ($combined->expiresAt !== null && $combined->expiresAt <= $finalNow)) {
+            if ($verdict === null || ! $verdict->withEvidence($currentHost->read)->withEvidence($admission)->isCurrent()) {
                 continue;
             }
             $views[$id] = $view;

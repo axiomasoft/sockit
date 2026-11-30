@@ -6,6 +6,7 @@ namespace SocKit\Posts\Internal;
 
 use Illuminate\Contracts\Foundation\Application;
 use Packman\Attributes\Internal;
+use SocKit\Errors\Enums\ProblemCode;
 use SocKit\Operations\Data\OperationHandle;
 use SocKit\Posts\Contracts\SubjectEraser;
 use SocKit\Posts\Posts;
@@ -23,6 +24,10 @@ final readonly class PostSubjectEraser implements SubjectEraser
     {
         $store = new PostStore($this->app);
         $store->outside($handle);
+        $actor = $handle->actor->actor ?? throw new PostException(ProblemCode::AuthenticationRequired);
+        if (! $actor->equals($subject)) {
+            throw new PostException(ProblemCode::AuthorizationDenied);
+        }
         $surfaceDigest = hash('sha256', CanonicalJson::encode($handle->surface->toWire()));
         $ids = $store->table($handle, 'posts')
             ->where($store->identity($handle))

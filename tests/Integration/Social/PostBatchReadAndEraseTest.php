@@ -312,6 +312,8 @@ it('erases all subject-owned retained posts via SubjectEraser SPI and supports c
 
         /** @var SubjectEraser $eraser */
         $eraser = $s->app->make(SubjectEraser::class);
+        $other = $otherActor->actor ?? throw new RuntimeException('missing author');
+        expect(fn () => $eraser->eraseSubject($s->handle, $other))->toThrow(PostException::class);
         $results = $eraser->eraseSubject($s->handle, $author7);
         expect($results)->toHaveCount(2);
         foreach ($results as $result) {

@@ -195,6 +195,9 @@ final readonly class OutboxRelay
         if (! $hasDomainResource && (! $current->revision->equals($event->sourceRevision) || ! $current->privacyGeneration->equals($event->privacyRevision))) {
             throw new OutboxException(ProblemCode::RevisionConflict);
         }
+        if ($hasContentOwnerResource && $event->targetPrivacyRevision === null) {
+            throw new OutboxException(ProblemCode::ContentHidden);
+        }
         $verdict = $this->app->make(AudienceGate::class)->read(viewer: $worker, subject: new AudienceSubject(key: $event->eventId, spec: $event->audience,
             author: null, surface: $event->surface, installation: $event->sourceInstallation, surfaceArchived: $current->lifecycle === SurfaceLifecycle::Archived,
             archiveReaders: $handle->definition->archiveReaders));
@@ -203,9 +206,8 @@ final readonly class OutboxRelay
         }
         if ($event->target !== null) {
             $target = $this->app->make(OperationHandles::class)->resolveTarget(handle: $handle, target: $event->target);
-            // Post/Group envelopes store content revision in privacyRevision rather than host target privacyRevision.
-            $targetPrivacyMatches = $hasContentOwnerResource || $target->privacyRevision->equals($event->privacyRevision);
-            if (! $targetPrivacyMatches || ! $target->read->canRead() || ($target->read->expiresAt !== null && $target->read->expiresAt <= new DateTimeImmutable('now'))) {
+            $targetPrivacy = $event->targetPrivacyRevision ?? $event->privacyRevision;
+            if (! $target->privacyRevision->equals($targetPrivacy) || ! $target->read->isCurrent()) {
                 throw new OutboxException(ProblemCode::ContentHidden);
             }
         }

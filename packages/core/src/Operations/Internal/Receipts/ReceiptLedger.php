@@ -16,11 +16,13 @@ use SocKit\Operations\Data\ReceiptSnapshot;
 use SocKit\Operations\Enums\OperationOutcome;
 use SocKit\Operations\Exceptions\InvalidOperationResultException;
 use SocKit\Operations\Internal\Storage\OwnerConnection;
+use SocKit\Support\CanonicalJson;
 use SocKit\Support\Data\CommandKey;
 use SocKit\Support\Data\CommandNamespace;
 use SocKit\Support\Data\PayloadDigest;
 use SocKit\Support\Data\ResourceRef;
 use SocKit\Support\Data\Revision;
+use SocKit\Support\Exceptions\InvalidCanonicalPayloadException;
 use SocKit\Support\Exceptions\InvalidPayloadException;
 use SocKit\Support\Ids;
 
@@ -152,7 +154,7 @@ final readonly class ReceiptLedger
         }
         $this->identity($row);
         $actor = $this->owner->handle()->actor;
-        if ($guardContext !== null && (! isset($row->guard_context) || $row->guard_context !== $guardContext)) {
+        if ($guardContext !== null && ! $this->contextMatches($row->guard_context ?? null, $guardContext)) {
             throw new ReceiptException(ProblemCode::IdempotencyConflict);
         }
         if ($row->digest !== $envelope->digest->value) {
@@ -172,6 +174,24 @@ final readonly class ReceiptLedger
                 initiatingActor: $actor->actor ?? throw new ReceiptException(ProblemCode::AuthenticationRequired), outcome: OperationOutcome::from($row->outcome), resource: $resource, revision: $row->revision === null ? null : new Revision($row->revision), problem: $row->problem === null ? null : ProblemCode::from($row->problem));
         } catch (\JsonException|\ValueError|InvalidPayloadException|InvalidOperationResultException) {
             throw new ReceiptException(ProblemCode::ProviderUnavailable);
+        }
+    }
+
+    private function contextMatches(mixed $stored, string $current): bool
+    {
+        if ($stored === $current) {
+            return true;
+        }
+        if (! is_string($stored)) {
+            return false;
+        }
+        try {
+            $wire = json_decode($current, true, flags: JSON_THROW_ON_ERROR);
+
+            return is_array($wire) && ! array_key_exists('resource', $wire)
+                && $stored === CanonicalJson::encode([...$wire, 'resource' => null]);
+        } catch (\JsonException|InvalidCanonicalPayloadException) {
+            return false;
         }
     }
 

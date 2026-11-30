@@ -12,6 +12,7 @@ use SocKit\Operations\Data\OutboxRecord;
 use SocKit\Operations\Data\ResourceContext;
 use SocKit\Posts\Enums\PublicationState;
 use SocKit\Support\CanonicalJson;
+use SocKit\Support\Data\ActorRef;
 use SocKit\Support\Enums\ResourceKind;
 
 #[Internal]
@@ -36,7 +37,7 @@ final readonly class PostOutboxGuard implements OutboxResourceGuard
             ->where('id', $resource->id)
             ->where($store->identity($handle))
             ->where('surface_digest', $surfaceDigest)
-            ->first(['content_state', 'visibility', 'publication_state', 'revision', 'privacy_revision', 'audience']);
+            ->first(['content_state', 'visibility', 'publication_state', 'revision', 'privacy_revision', 'audience', 'author_ref']);
         if ($row === null) {
             return false;
         }
@@ -58,6 +59,15 @@ final readonly class PostOutboxGuard implements OutboxResourceGuard
             return false;
         }
         $publication = $columns['publication_state'] ?? null;
+        $moderatedState = match ($event->eventType) {
+            'posts.held' => PublicationState::Held->value,
+            'posts.rejected' => PublicationState::Rejected->value,
+            default => null,
+        };
+        if ($moderatedState !== null) {
+            return $publication === $moderatedState && is_string($columns['author_ref'] ?? null)
+                && $event->audience == AudienceSpec::direct(ActorRef::fromWire($columns['author_ref']));
+        }
         if (in_array($event->eventType, ['posts.published', 'posts.edited', 'posts.restored', 'posts.audience_changed'], true)) {
             $storedAudience = is_string($columns['audience'] ?? null)
                 ? AudienceSpec::fromWire($store->object($columns['audience']))

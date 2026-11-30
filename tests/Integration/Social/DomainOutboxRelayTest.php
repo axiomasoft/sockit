@@ -50,6 +50,7 @@ use SocKit\Support\Data\CommandNamespace;
 use SocKit\Support\Data\HostEntityRef;
 use SocKit\Support\Data\ResourceRef;
 use SocKit\Support\Data\Revision;
+use SocKit\Support\Data\WireVersion;
 use SocKit\Support\Enums\ResourceKind;
 use SocKit\Support\Ids;
 use SocKit\Surfaces\Contracts\TargetResolver;
@@ -229,8 +230,8 @@ it('relays posts.*, groups.*, and reactions.* events without quarantine and reje
         $forgedRef = new ResourceRef(panel: $surface->panel, kind: ResourceKind::Post, id: Ids::uuid7());
         $ownerConn = $app->make(OwnerStorage::class)->forHandle($handle);
         $outboxStore = new OutboxStore(owner: $ownerConn, config: $app->make(SocKitConfig::class)->events);
-        $appendPostEvent = static function (string $type, ResourceRef $ref, int $rev, int $privRev, AudienceSpec $spec) use ($ownerConn, $outboxStore, $handle): void {
-            $ownerConn->transaction(function () use ($outboxStore, $handle, $type, $ref, $rev, $privRev, $spec): void {
+        $appendPostEvent = static function (string $type, ResourceRef $ref, int $rev, int $privRev, AudienceSpec $spec, ?int $hostPrivacy = null) use ($ownerConn, $outboxStore, $handle): void {
+            $ownerConn->transaction(function () use ($outboxStore, $handle, $type, $ref, $rev, $privRev, $spec, $hostPrivacy): void {
                 $outboxStore->append(
                     event: new EventEnvelope(
                         eventId: Ids::uuid7(),
@@ -244,6 +245,9 @@ it('relays posts.*, groups.*, and reactions.* events without quarantine and reje
                         occurredAt: new DateTimeImmutable('now', new DateTimeZone('UTC')),
                         payload: ['post' => $ref],
                         audience: $spec,
+                        target: $hostPrivacy === null ? null : new TargetRef($handle->surface->host, $handle->surface->incarnation),
+                        version: new WireVersion(major: 1, minor: $hostPrivacy === null ? 0 : 1),
+                        targetPrivacyRevision: $hostPrivacy === null ? null : new Revision($hostPrivacy),
                     ),
                     consumers: ['acme.inbox'],
                 );
@@ -287,6 +291,26 @@ it('relays posts.*, groups.*, and reactions.* events without quarantine and reje
             expectedRevision: new Revision(3),
         ))->operation->isSuccess())->toBeTrue();
         expect($relay->poll($handle)[0]->status)->toBe('confirmed');
+
+        // Current content cannot authorize delivery after the host changes its privacy revision.
+        $postAfterRestore = new PostCommand(surface: $surface, body: 'Outbox host privacy changed', audience: $actorSpec, publish: true);
+        expect($posts->create($handle, $postAfterRestore, new CommandEnvelope(
+            key: new CommandKey('outbox.post.host-privacy.01'),
+            namespace: new CommandNamespace($handle->actor->installation, $surface->panel, 'host.client', 'posts.create'),
+            digest: $posts->digest($handle, $postAfterRestore),
+        ))->isPublished())->toBeTrue();
+        $db->owner->exec("UPDATE panel_a.driver_envelope_targets SET privacy = 2 WHERE id = '42'");
+        $hostDrift = $relay->poll($handle);
+        expect($hostDrift)->toHaveCount(1)
+            ->and($hostDrift[0]->status)->toBe('quarantine')
+            ->and($hostDrift[0]->problem)->toBe(ProblemCode::ContentHidden);
+
+        foreach (['posts.held', 'posts.rejected'] as $eventType) {
+            $appendPostEvent($eventType, $postRef, 4, 4, $actorSpec, hostPrivacy: 2);
+            $invalidState = $relay->poll($handle);
+            expect($invalidState)->toHaveCount(1)
+                ->and($invalidState[0]->problem)->toBe(ProblemCode::ContentHidden);
+        }
 
         // Stale Group sourceRevision is quarantined.
         $ownerConn->transaction(function () use ($outboxStore, $handle, $groupRef, $actorSpec): void {
@@ -340,7 +364,7 @@ it('relays posts.*, groups.*, and reactions.* events without quarantine and reje
                 return false;
             }
         });
-        $appendPostEvent('posts.published', $postRef, 4, 4, $actorSpec);
+        $appendPostEvent('posts.published', $postRef, 4, 4, $actorSpec, hostPrivacy: 2);
         $guardDeniedResults = $relay->poll($handle);
         expect($guardDeniedResults)->toHaveCount(1)
             ->and($guardDeniedResults[0]->status)->toBe('quarantine')

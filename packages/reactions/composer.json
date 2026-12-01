@@ -4,7 +4,7 @@
     "type": "library",
     "license": "proprietary",
     "require": {
-        "php": "^8.4",
+        "php": ">=8.4 <8.7",
         "axiomasoft/sockit": "^0.1@dev",
         "axiomasoft/packman": "^0.1",
         "illuminate/database": "^13.0",

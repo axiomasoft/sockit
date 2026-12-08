@@ -88,7 +88,7 @@ it('executes the explicit publication and visibility CAS matrix with immutable a
             expect($s->connection()->table('panel_a.a_post_revisions')->where('revision', 1)->value('body'))->toBe('First post');
         }
         $event = $life->event($expected + 1);
-        expect($event['version'])->toBe('1.0')->and($event['privacy_revision'])->toBe($expected + 1)
+        expect($event['version'])->toBe('1.1')->and($event['privacy_revision'])->toBe($expected + 1)
             ->and($event['surface'])->toEqual($s->handle->surface->toWire())->and($event['payload'])->toEqual(['post' => $ref->toWire()]);
         if ($newVisibility !== 'visible' || $newState !== 'published') {
             expect(fn () => $s->posts->read(handle: $s->handle, resource: $ref))->toThrow(SocKitException::class);

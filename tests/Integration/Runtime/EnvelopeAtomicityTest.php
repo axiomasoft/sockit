@@ -13,7 +13,7 @@ it('commits one state revision receipt and outbox and replays only original refe
     try {
         $first = $s->execute();
         expect($first->isSuccess())->toBeTrue();
-        $receipts = $s->base->db->capsule->getConnection('owner_a')->table('panel_a.driver_a_receipts');
+        $receipts = $s->base->db->capsule->getConnection('owner_a')->table('panel_a.a_receipts');
         $guard = $receipts->value('guard_context');
         $context = is_string($guard) ? json_decode($guard, true, flags: JSON_THROW_ON_ERROR) : null;
         if (! is_array($context)) {

@@ -51,7 +51,7 @@ it('reads posts in batch through AudienceGate::readMany() while filtering unauth
         {
             private bool $revoked = false;
 
-            public function __construct(private ActionAuthorizer $delegate, public bool &$trigger) {}
+            public function __construct(private readonly ActionAuthorizer $delegate, public bool &$trigger) {}
 
             public function decide(ActionRequest $request): AuthorizationDecision
             {
@@ -71,8 +71,8 @@ it('reads posts in batch through AudienceGate::readMany() while filtering unauth
         {
             /** @param Closure(): bool $shouldDeny */
             public function __construct(
-                private Closure $shouldDeny,
-                private Application $app,
+                private readonly Closure $shouldDeny,
+                private readonly Application $app,
                 private bool &$expireHost,
             ) {}
 
@@ -81,7 +81,7 @@ it('reads posts in batch through AudienceGate::readMany() while filtering unauth
                 if ($this->expireHost && $media->id === 'ok-1') {
                     $expired = new DateTimeImmutable('-5 seconds');
                     $inner = $this->app->make(TargetResolver::class);
-                    $this->app->instance(TargetResolver::class, new class($inner, $expired) implements TargetResolver
+                    $this->app->instance(TargetResolver::class, new readonly class($inner, $expired) implements TargetResolver
                     {
                         public function __construct(private TargetResolver $delegate, private DateTimeImmutable $expired) {}
 
@@ -215,7 +215,7 @@ it('atomically erases multi-revision posts and redacts all historical bodies, me
         $recordErase = static function (ActionRequest $request) use (&$capturedEraseRequests): void {
             $capturedEraseRequests[] = $request;
         };
-        $s->app->instance(ActionAuthorizer::class, new class($delegateAuth, $recordErase) implements ActionAuthorizer
+        $s->app->instance(ActionAuthorizer::class, new readonly class($delegateAuth, $recordErase) implements ActionAuthorizer
         {
             /** @param Closure(ActionRequest): void $record */
             public function __construct(private ActionAuthorizer $delegate, private Closure $record) {}
@@ -329,7 +329,7 @@ it('erases all subject-owned retained posts via SubjectEraser SPI and supports c
         $recordSubject = static function (string $wire) use (&$recorded): void {
             $recorded[] = $wire;
         };
-        $s->app->instance(SubjectEraser::class, new class($recordSubject) implements SubjectEraser
+        $s->app->instance(SubjectEraser::class, new readonly class($recordSubject) implements SubjectEraser
         {
             /** @param Closure(string): void $record */
             public function __construct(private Closure $record) {}

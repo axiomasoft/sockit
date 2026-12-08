@@ -173,17 +173,15 @@ final readonly class Posts
                     'host_key' => $hostKey,
                     'incarnation' => $incarnation,
                 ]);
-                if (! isset($surfaceGroups[$groupKey])) {
-                    $surfaceGroups[$groupKey] = [
-                        'surface' => new SurfaceRef(
-                            panel: $panel->id,
-                            kind: new SurfaceKindId($kind),
-                            host: new HostEntityRef(type: $hostType, value: $hostKey),
-                            incarnation: new Incarnation($incarnation),
-                        ),
-                        'refs' => [],
-                    ];
-                }
+                $surfaceGroups[$groupKey] ??= [
+                    'surface' => new SurfaceRef(
+                        panel: $panel->id,
+                        kind: new SurfaceKindId($kind),
+                        host: new HostEntityRef(type: $hostType, value: $hostKey),
+                        incarnation: new Incarnation($incarnation),
+                    ),
+                    'refs' => [],
+                ];
                 $surfaceGroups[$groupKey]['refs'][] = new ResourceRef(panel: $panel->id, kind: ResourceKind::Post, id: $id);
             }
         }

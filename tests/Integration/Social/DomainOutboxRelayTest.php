@@ -124,7 +124,7 @@ it('relays posts.*, groups.*, and reactions.* events without quarantine and reje
     $recordDelivery = static function (string $eventType) use (&$delivered): void {
         $delivered[] = $eventType;
     };
-    $app->bind(SqlInboxConsumer::class, static fn () => new class($recordDelivery) implements OutboxConsumer
+    $app->bind(SqlInboxConsumer::class, static fn () => new readonly class($recordDelivery) implements OutboxConsumer
     {
         /** @param Closure(string): void $record */
         public function __construct(private Closure $record) {}

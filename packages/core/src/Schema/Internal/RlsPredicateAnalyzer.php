@@ -164,23 +164,11 @@ final class RlsPredicateAnalyzer
         }
         $parts = self::split($tokens, 'or');
         if (count($parts) > 1) {
-            foreach ($parts as $part) {
-                if (! self::proves($part, $proof)) {
-                    return false;
-                }
-            }
-
-            return true;
+            return array_all($parts, static fn (array $part): bool => self::proves($part, $proof));
         }
         $parts = self::split($tokens, 'and');
         if (count($parts) > 1) {
-            foreach ($parts as $part) {
-                if (self::proves($part, $proof)) {
-                    return true;
-                }
-            }
-
-            return false;
+            return array_any($parts, static fn (array $part): bool => self::proves($part, $proof));
         }
 
         return $tokens !== [] && $proof($tokens);
@@ -340,13 +328,11 @@ final class RlsPredicateAnalyzer
         if ($in !== null) {
             $outer = self::column($in[0], [[], ...$childQualifiers]);
             $inner = self::column($projection, [[], ...$parentQualifiers]);
-            foreach ($verifiedParents[$parent] as $key) {
-                if (count($key) === 1 && $outer !== null && $inner !== null && ($key[$outer] ?? null) === $inner) {
-                    return true;
-                }
-            }
 
-            return false;
+            return array_any(
+                $verifiedParents[$parent],
+                static fn (array $key): bool => count($key) === 1 && $outer !== null && $inner !== null && ($key[$outer] ?? null) === $inner,
+            );
         }
 
         if (! in_array(self::values($projection), [['1'], ['*']], true) && self::column($projection, [[], ...$parentQualifiers]) === null) {

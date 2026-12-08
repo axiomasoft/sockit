@@ -58,7 +58,7 @@ it('installs generated panels in a fresh consumer with isolated production snaps
             throw new RuntimeException('Invalid installed package graph');
         }
         $names = array_column($packages, 'name');
-        foreach (['axiomasoft/sockit-monorepo', 'axiomasoft/chatom', 'axiomasoft/forum', 'axiomasoft/azguard', 'axiomasoft/vaulter', 'axiomasoft/edufy', 'axiomasoft/corex', 'orchestra/testbench'] as $forbidden) {
+        foreach (['axiomasoft/sockit-monorepo', 'axiomasoft/chatom', 'axiomasoft/forum', 'axiomasoft/azguard', 'axiomasoft/vaulter', 'axiomasoft/hostapp', 'axiomasoft/corex', 'orchestra/testbench'] as $forbidden) {
             expect($names)->not->toContain($forbidden);
         }
         $fingerprints = [];

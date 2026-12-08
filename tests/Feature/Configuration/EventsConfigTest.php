@@ -34,7 +34,7 @@ it('caches actual Artisan config with consumer FQCNs and event generation then b
     $files->put(path: $root.'/bootstrap/app.php', contents: '<?php return \\Illuminate\\Foundation\\Application::configure(basePath: __DIR__."/..")->withProviders([\\SocKit\\SocKitServiceProvider::class, \\SocKit\\Tests\\Fixtures\\Runtime\\OutboxProvider::class])->create();');
     $files->put(path: $root.'/config/sockit.php', contents: '<?php return '.var_export(['events' => ['source_generation' => 'frozen-server-2'], 'modules' => ['enabled' => ['acme.runtime']]], true).';');
     $run = static function (string $command) use ($root): string {
-        $process = new Process([PHP_BINARY, dirname(__DIR__, 2).'/Fixtures/Runtime/outbox-console.php', $root, $command], env: ['APP_ENV' => 'testing', 'APP_CONFIG_CACHE' => $root.'/bootstrap/cache/config.php']);
+        $process = new Process([PHP_BINARY, dirname(__DIR__, 2).'/Fixtures/Runtime/outbox-console.php', $root, $command], env: ['APP_ENV' => 'testing', 'DB_CONNECTION' => 'pgsql', 'APP_CONFIG_CACHE' => $root.'/bootstrap/cache/config.php']);
         $process->mustRun();
 
         return $process->getOutput();

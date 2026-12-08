@@ -87,7 +87,7 @@ it('validates config-safe descriptors at normalization without connection resolu
     $descriptor = ['cluster' => 'a', 'endpoint' => ['host' => 'DB.INTERNAL.', 'port' => 5432], 'aliases' => [['host' => 'alias.internal']]];
     $config = SocKitConfig::normalize(new Repository(['sockit' => ['storage' => ['deployments' => ['social' => $descriptor]]]]));
     $restored = unserialize(serialize($config), ['allowed_classes' => false]);
-    expect($restored)->toBe($config)->and(SocKitConfig::normalize(new Repository)['storage'])->toBe(['deployments' => []]);
+    expect($restored)->toBe($config)->and(SocKitConfig::normalize(new Repository)['storage'])->toBe(['deployments' => [], 'rls_mode' => 'disabled', 'rls_role' => null]);
     expect(fn () => SocKitConfig::normalize(new Repository(['sockit' => ['storage' => ['deployments' => ['social' => ['cluster' => 'a', 'endpoint' => ['host' => 'db'], 'password' => 'secret']]]]])))->toThrow(InvalidConfigurationException::class);
 });
 

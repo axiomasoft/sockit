@@ -20,6 +20,7 @@ use SocKit\Operations\Data\OperationHandle;
 use SocKit\Posts\Data\PostTransition;
 use SocKit\Posts\Enums\PublicationState;
 use SocKit\Support\CanonicalJson;
+use SocKit\Support\Data\ActorRef;
 use SocKit\Support\Data\Revision;
 use SocKit\Support\Ids;
 use SocKit\Surfaces\Enums\TargetLifecycle;
@@ -68,9 +69,9 @@ final class PostLifecycleMutation implements OwnerMutation
         }
         $proposed = $this->transition->audience ?? ($publishes ? AudienceSpec::fromWire($store->object($store->text($row, 'audience'))) : null);
 
-        return new MutationRequest(action: $this->commandType(), subject: new AudienceSubject(key: 'posts.owner', spec: AudienceSpec::direct($actor), author: null,
+        return new MutationRequest(action: $this->commandType(), subject: new AudienceSubject(key: 'posts.owner', spec: AudienceSpec::direct($actor), author: ActorRef::fromWire($store->text($row, 'author_ref')),
             surface: $handle->surface, installation: $handle->actor->installation), intent: $proposed === null ? 'write' : 'publish',
-            safety: AuthorizationDecision::allow('posts.explicit_lifecycle'), generation: 'posts.lifecycle.v1', target: $store->host($handle), proposedAudience: $proposed);
+            safety: AuthorizationDecision::allow('posts.explicit_lifecycle'), generation: 'posts.lifecycle.v1', target: $store->host($handle), proposedAudience: $proposed, resource: $this->transition->resource);
     }
 
     public function lock(OperationHandle $handle): MutationSnapshot

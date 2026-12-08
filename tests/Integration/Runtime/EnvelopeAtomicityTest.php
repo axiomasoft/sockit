@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Events\TransactionCommitting;
 use SocKit\Errors\Enums\ProblemCode;
+use SocKit\Support\CanonicalJson;
 use SocKit\Tests\Fixtures\Runtime\EnvelopeScenario;
 
 it('commits one state revision receipt and outbox and replays only original references', function (): void {
@@ -12,7 +13,16 @@ it('commits one state revision receipt and outbox and replays only original refe
     try {
         $first = $s->execute();
         expect($first->isSuccess())->toBeTrue();
+        $connection = $s->base->db->capsule->getConnection('owner_a');
+        $guard = $connection->table('panel_a.a_receipts')->value('guard_context');
+        $context = is_string($guard) ? json_decode($guard, true, flags: JSON_THROW_ON_ERROR) : null;
+        if (! is_array($context)) {
+            throw new RuntimeException('Expected receipt guard context');
+        }
+        expect(array_key_exists('resource', $context))->toBeFalse();
         $second = $s->execute();
+        $connection->table('panel_a.a_receipts')->update(['guard_context' => CanonicalJson::encode([...$context, 'resource' => null])]);
+        expect($s->execute()->toWire())->toBe($first->toWire());
         $lookup = $s->operations->lookup(handle: $s->handle, namespace: $s->command()->namespace, key: $s->command()->key);
         expect($second->toWire())->toBe($first->toWire())->and($lookup?->toWire())->toBe($first->toWire())
             ->and($s->mutation->writes)->toBe(1)->and($s->counts())->toBe(['effects' => 1, 'revision' => 2, 'receipts' => 1, 'outbox' => 1])

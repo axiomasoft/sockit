@@ -13,7 +13,7 @@
       {
         "actor": "user:1",
         "level": "class",
-        "contour": "edufy.class:42",
+        "contour": "acme.class:42",
         "membership": "live"
       }
     ],
@@ -28,13 +28,13 @@
           "version": "1.0",
           "scope": "contour",
           "contour_level": "class",
-          "contour": "edufy.class:42"
+          "contour": "acme.class:42"
         },
         "author": "user:9",
         "surface": {
-          "panel": "edufy.community",
-          "kind": "edufy.class-feed",
-          "host": "edufy.class:42",
+          "panel": "acme.community",
+          "kind": "acme.class-feed",
+          "host": "acme.class:42",
           "incarnation": 1
         },
         "surface_archived": false,
@@ -49,13 +49,13 @@
           "version": "1.0",
           "scope": "contour",
           "contour_level": "class",
-          "contour": "edufy.class:42"
+          "contour": "acme.class:42"
         },
         "author": "user:9",
         "surface": {
-          "panel": "edufy.community",
-          "kind": "edufy.class-feed",
-          "host": "edufy.class:42",
+          "panel": "acme.community",
+          "kind": "acme.class-feed",
+          "host": "acme.class:42",
           "incarnation": 1
         },
         "surface_archived": false,

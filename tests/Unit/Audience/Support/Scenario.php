@@ -94,6 +94,6 @@ final class Scenario
     /** @return array<string, mixed> */
     public static function subjectWire(string $key = 'p1'): array
     {
-        return ['key' => $key, 'installation' => 'i1', 'author' => 'user:9', 'spec' => ['version' => '1.0', 'scope' => 'contour', 'contour_level' => 'class', 'contour' => 'edufy.class:42'], 'surface' => ['panel' => 'edufy.community', 'kind' => 'edufy.class-feed', 'host' => 'edufy.class:42', 'incarnation' => 1], 'surface_archived' => false, 'archive_readers' => false];
+        return ['key' => $key, 'installation' => 'i1', 'author' => 'user:9', 'spec' => ['version' => '1.0', 'scope' => 'contour', 'contour_level' => 'class', 'contour' => 'acme.class:42'], 'surface' => ['panel' => 'acme.community', 'kind' => 'acme.class-feed', 'host' => 'acme.class:42', 'incarnation' => 1], 'surface_archived' => false, 'archive_readers' => false];
     }
 }

@@ -5,8 +5,8 @@
   "input": {
     "surfaces": [
       {
-        "panel": "edufy.community",
-        "host": "edufy.class",
+        "panel": "acme.community",
+        "host": "acme.class",
         "floor": {
           "allowed_scopes": [
             "direct",

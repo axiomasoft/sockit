@@ -47,6 +47,7 @@ abstract class SocKitTestCase extends PackageTestCase
         parent::defineEnvironment($app);
 
         $config = $app->make(ConfigRepository::class);
+        $config->set('database.default', 'pgsql');
         $config->set('sockit.modules.enabled', $this->enabledSockitModules());
         $config->set('sockit.panels', $this->sockitPanelProviders());
         $config->set('sockit.surfaces', $this->sockitSurfaceProviders());

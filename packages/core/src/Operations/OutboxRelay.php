@@ -19,15 +19,19 @@ use SocKit\Errors\Contracts\ProvidesProblem;
 use SocKit\Errors\Enums\ProblemCode;
 use SocKit\Modules\Modules;
 use SocKit\Operations\Contracts\OutboxConsumer;
+use SocKit\Operations\Contracts\OutboxResourceGuard;
 use SocKit\Operations\Data\DeliveryResult;
 use SocKit\Operations\Data\EventEnvelope;
 use SocKit\Operations\Data\OperationHandle;
+use SocKit\Operations\Data\OutboxRecord;
+use SocKit\Operations\Data\ResourceContext;
 use SocKit\Operations\Enums\ReplayMode;
 use SocKit\Operations\Internal\Outbox\OutboxException;
 use SocKit\Operations\Internal\Outbox\OutboxLease;
 use SocKit\Operations\Internal\Outbox\OutboxStore;
 use SocKit\Operations\Internal\Storage\OwnerStorage;
 use SocKit\Operations\Internal\Storage\SurfaceInstances;
+use SocKit\Support\Enums\ResourceKind;
 use SocKit\Support\Exceptions\InvalidPayloadException;
 use SocKit\Surfaces\Enums\SurfaceLifecycle;
 
@@ -172,14 +176,27 @@ final readonly class OutboxRelay
         if ($current->lifecycle === SurfaceLifecycle::Deleted) {
             throw new OutboxException(ProblemCode::ContentDeleted);
         }
-        if (! $current->revision->equals($event->sourceRevision) || ! $current->privacyGeneration->equals($event->privacyRevision)) {
+        $hasDomainResource = false;
+        $hasContentOwnerResource = false;
+        $resourceContext = new ResourceContext(handle: $handle, surface: $current);
+        foreach ($event->payload as $key => $resource) {
+            if ($resource == $current->resource()) {
+                continue;
+            }
+            $hasDomainResource = true;
+            if (in_array($resource->kind, [ResourceKind::Post, ResourceKind::Group], true)) {
+                $hasContentOwnerResource = true;
+            }
+            if ($this->resourceAllowed(record: new OutboxRecord(event: $event, key: $key, resource: $resource), context: $resourceContext)) {
+                continue;
+            }
+            throw new OutboxException(ProblemCode::ContentHidden);
+        }
+        if (! $hasDomainResource && (! $current->revision->equals($event->sourceRevision) || ! $current->privacyGeneration->equals($event->privacyRevision))) {
             throw new OutboxException(ProblemCode::RevisionConflict);
         }
-        foreach ($event->payload as $resource) {
-            // No generic sibling/foreign SQL lookup. P4 must add its own public owner lookup capability.
-            if ($resource != $current->resource()) {
-                throw new OutboxException(ProblemCode::ContentHidden);
-            }
+        if ($hasContentOwnerResource && $event->targetPrivacyRevision === null) {
+            throw new OutboxException(ProblemCode::ContentHidden);
         }
         $verdict = $this->app->make(AudienceGate::class)->read(viewer: $worker, subject: new AudienceSubject(key: $event->eventId, spec: $event->audience,
             author: null, surface: $event->surface, installation: $event->sourceInstallation, surfaceArchived: $current->lifecycle === SurfaceLifecycle::Archived,
@@ -189,10 +206,45 @@ final readonly class OutboxRelay
         }
         if ($event->target !== null) {
             $target = $this->app->make(OperationHandles::class)->resolveTarget(handle: $handle, target: $event->target);
-            if (! $target->privacyRevision->equals($event->privacyRevision) || ! $target->read->canRead() || ($target->read->expiresAt !== null && $target->read->expiresAt <= new DateTimeImmutable('now'))) {
+            $targetPrivacy = $event->targetPrivacyRevision ?? $event->privacyRevision;
+            if (! $target->privacyRevision->equals($targetPrivacy) || ! $target->read->isCurrent()) {
                 throw new OutboxException(ProblemCode::ContentHidden);
             }
         }
+    }
+
+    private function resourceAllowed(OutboxRecord $record, ResourceContext $context): bool
+    {
+        $checked = false;
+        $configured = $this->app->make(SocKitConfig::class)->resolvers->outboxResourceGuard;
+        $guard = null;
+        if ($this->app->bound(OutboxResourceGuard::class)) {
+            $guard = $this->app->make(OutboxResourceGuard::class);
+        } elseif ($configured !== null) {
+            $guard = $this->app->make($configured);
+        }
+        if ($guard !== null) {
+            if (! $guard instanceof OutboxResourceGuard || ! $guard->allows(record: $record, current: $context)) {
+                return false;
+            }
+            $checked = true;
+        }
+        foreach ($this->app->make(Modules::class)->outboxResourceGuards() as $module => $guards) {
+            if (! in_array($module, $context->handle->panel->modules, true)) {
+                continue;
+            }
+            $class = $guards[$record->resource->kind->value] ?? null;
+            if ($class === null) {
+                continue;
+            }
+            $guard = $this->app->make($class);
+            if (! $guard instanceof OutboxResourceGuard || ! $guard->allows(record: $record, current: $context)) {
+                return false;
+            }
+            $checked = true;
+        }
+
+        return $checked;
     }
 
     private function outside(OperationHandle $handle): void

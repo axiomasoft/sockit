@@ -12,7 +12,7 @@
             "dist": {
                 "type": "path",
                 "url": "../packman/packages/core",
-                "reference": "d2ba468f507fb8349ebab917c55d225c9512cc60"
+                "reference": "66a5c591802911e898708c71db733bb42e580de0"
             },
             "require": {
                 "php": "^8.4",
@@ -73,6 +73,7 @@
                 }
             ],
             "description": "Packman unified ecosystem kernel — attributes, foundation registrars, context contracts, JsonDocument, configuration options/compiler/cache, RFC 9457 error registry, doctor diagnostics, domain events, features, and settings contracts.",
+            "homepage": "https://github.com/axiomasoft/packman",
             "keywords": [
                 "attributes",
                 "config",
@@ -83,6 +84,11 @@
                 "packman",
                 "php"
             ],
+            "support": {
+                "issues": "https://github.com/axiomasoft/packman/issues",
+                "source": "https://github.com/axiomasoft/packman",
+                "security": "https://github.com/axiomasoft/packman/blob/main/SECURITY.md"
+            },
             "transport-options": {
                 "symlink": true,
                 "relative": true
@@ -94,7 +100,7 @@
             "dist": {
                 "type": "path",
                 "url": "../packman/packages/plugins",
-                "reference": "f13f155af69e68e45aaf6b9054695363dd8c6f74"
+                "reference": "dad9901893f87770da4fd5d85368d7424dd50791"
             },
             "require": {
                 "axiomasoft/packman": "^0.1.1",
@@ -137,7 +143,19 @@
             "license": [
                 "MIT"
             ],
+            "authors": [
+                {
+                    "name": "Dmitry Vostrikov",
+                    "email": "dv.vostrikov@gmail.com"
+                }
+            ],
             "description": "Universal Packman intra-package plugin graph compiler, capabilities, typed slots, and immutable contribution registry.",
+            "homepage": "https://github.com/axiomasoft/packman",
+            "support": {
+                "issues": "https://github.com/axiomasoft/packman/issues",
+                "source": "https://github.com/axiomasoft/packman",
+                "security": "https://github.com/axiomasoft/packman/blob/main/SECURITY.md"
+            },
             "transport-options": {
                 "symlink": true,
                 "relative": true
@@ -6171,7 +6189,7 @@
             "dist": {
                 "type": "path",
                 "url": "../packman/packages/devtools",
-                "reference": "08593cb7b1f36939055452fe6dc1a940e80df1fd"
+                "reference": "091a3b0902e2ebec49e3ed46722d735a0dd906bd"
             },
             "require": {
                 "axiomasoft/packman": "^0.1",
@@ -6216,7 +6234,19 @@
             "license": [
                 "MIT"
             ],
+            "authors": [
+                {
+                    "name": "Dmitry Vostrikov",
+                    "email": "dv.vostrikov@gmail.com"
+                }
+            ],
             "description": "Shared monorepo quality gates, API/error/config scanners, scaffolding stubs, Rector rules, AI pack sync, and subtree split tools for Packman.",
+            "homepage": "https://github.com/axiomasoft/packman",
+            "support": {
+                "issues": "https://github.com/axiomasoft/packman/issues",
+                "source": "https://github.com/axiomasoft/packman",
+                "security": "https://github.com/axiomasoft/packman/blob/main/SECURITY.md"
+            },
             "transport-options": {
                 "symlink": true,
                 "relative": true
@@ -6228,7 +6258,7 @@
             "dist": {
                 "type": "path",
                 "url": "../packman/packages/schema",
-                "reference": "54075c43a7793ddc0379061f9aa02b50d6d858b5"
+                "reference": "1bb9809470de01f059cbdd9a56214c084417d73d"
             },
             "require": {
                 "axiomasoft/packman": "^0.1",
@@ -6266,7 +6296,19 @@
             "license": [
                 "MIT"
             ],
+            "authors": [
+                {
+                    "name": "Dmitry Vostrikov",
+                    "email": "dv.vostrikov@gmail.com"
+                }
+            ],
             "description": "Universal Packman schema governance, schema sets, table ownership, prefix fingerprinting, PostgreSQL constraint naming, and step compiler.",
+            "homepage": "https://github.com/axiomasoft/packman",
+            "support": {
+                "issues": "https://github.com/axiomasoft/packman/issues",
+                "source": "https://github.com/axiomasoft/packman",
+                "security": "https://github.com/axiomasoft/packman/blob/main/SECURITY.md"
+            },
             "transport-options": {
                 "symlink": true,
                 "relative": true
@@ -6278,7 +6320,7 @@
             "dist": {
                 "type": "path",
                 "url": "../packman/packages/testkit",
-                "reference": "57fcaebd19c6e9319564f8f1d0b777677d79ca26"
+                "reference": "22990eea0bf075de3618f8212852f549afb13bcc"
             },
             "require": {
                 "axiomasoft/packman": "^0.1",
@@ -6323,7 +6365,19 @@
             "license": [
                 "MIT"
             ],
+            "authors": [
+                {
+                    "name": "Dmitry Vostrikov",
+                    "email": "dv.vostrikov@gmail.com"
+                }
+            ],
             "description": "Shared testing harnesses, PostgreSQL database isolation, concurrency barriers, contract assertions, and fake recorders for Packman packages.",
+            "homepage": "https://github.com/axiomasoft/packman",
+            "support": {
+                "issues": "https://github.com/axiomasoft/packman/issues",
+                "source": "https://github.com/axiomasoft/packman",
+                "security": "https://github.com/axiomasoft/packman/blob/main/SECURITY.md"
+            },
             "transport-options": {
                 "symlink": true,
                 "relative": true
@@ -6535,7 +6589,7 @@
             "dist": {
                 "type": "path",
                 "url": "packages/testkit",
-                "reference": "ae519ad6d8b936bf16aa8add2675762385ba5653"
+                "reference": "24efa29d467212760aadb03c6120c8a726580620"
             },
             "require": {
                 "axiomasoft/packman": "^0.1",
@@ -6548,7 +6602,7 @@
                 "illuminate/contracts": "^13.0",
                 "illuminate/support": "^13.0",
                 "orchestra/testbench": "^11.3",
-                "php": ">=8.4 <8.6",
+                "php": ">=8.4 <8.7",
                 "phpunit/phpunit": "^11.5|^12.0|^13.0"
             },
             "type": "library",

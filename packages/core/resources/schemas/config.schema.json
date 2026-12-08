@@ -175,6 +175,13 @@
                             ],
                             "default": null
                         },
+                        "outbox_resource_guard": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "default": null
+                        },
                         "surface_policy": {
                             "type": [
                                 "string",
@@ -207,6 +214,17 @@
                                 "array",
                                 "object"
                             ]
+                        },
+                        "rls_mode": {
+                            "type": "string",
+                            "default": "disabled"
+                        },
+                        "rls_role": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "default": null
                         }
                     },
                     "additionalProperties": false

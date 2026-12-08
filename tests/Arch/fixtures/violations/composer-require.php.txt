@@ -2,7 +2,7 @@
     "require": {
         "php": "^8.4",
         "axiomasoft/chatom": "*",
-        "edufy/core": "*",
+        "hostapp/core": "*",
         "corex/kernel": "*"
     }
 }

@@ -13,13 +13,29 @@ final class ReadinessCatalog
 {
     /** @param array<string, mixed> $physical
      * @return list<array{code:string, entity:string, component:mixed, step:string, path:string, action:string}> */
-    public function inspect(PDO $pdo, array $physical, string $digest): array
+    public function inspect(PDO $pdo, array $physical, string $digest, string $rlsMode = 'disabled', ?string $rlsRole = null): array
     {
         $problems = [];
         $schema = SchemaValues::text(SchemaValues::map($physical['location'])['schema']);
+        $effectiveRole = null;
+        if ($rlsMode === 'enforced') {
+            $effectiveRole = $this->resolveEnforcedRole($pdo, $rlsRole);
+            if ($effectiveRole === null) {
+                $problems[] = [
+                    'code' => 'SCHEMA_RLS_ROLE_INVALID',
+                    'entity' => 'storage',
+                    'component' => 'sockit.kernel',
+                    'step' => 'catalog',
+                    'path' => 'sockit.storage.rls_role',
+                    'action' => 'Configure a non-superuser role without BYPASSRLS so enforced PostgreSQL row-level security cannot be bypassed at runtime.',
+                ];
+            }
+        }
+        $pendingRls = [];
         foreach (SchemaValues::map($physical['entities']) as $entity => $value) {
             $spec = SchemaValues::map($value);
-            $table = SnapshotDdl::qualified(schema: $schema, table: SchemaValues::text($spec['table']));
+            $tableName = SchemaValues::text($spec['table']);
+            $table = SnapshotDdl::qualified(schema: $schema, table: $tableName);
             $add = static function (string $code, string $path) use (&$problems, $entity, $spec): void {
                 $problems[] = ['code' => $code, 'entity' => $entity, 'component' => $spec['owner'], 'step' => 'catalog', 'path' => $path,
                     'action' => 'Restore the required frozen table/column/index/constraint and ownership from the consumer migration. Preserve host data; doctor performs no repairs.'];
@@ -33,7 +49,15 @@ final class ReadinessCatalog
                 continue;
             }
             $row = $rows[0];
-            if ($row['relkind'] !== 'r' || $row['relpersistence'] !== 'p' || $row['relrowsecurity'] !== false || $row['relforcerowsecurity'] !== false || $row['relispartition'] !== false || $row['triggers'] !== 0 || $row['rules'] !== 0) {
+            $baseIncompatible = $row['relkind'] !== 'r' || $row['relpersistence'] !== 'p' || $row['relispartition'] !== false || $row['triggers'] !== 0 || $row['rules'] !== 0;
+            $rlsEligible = false;
+            if ($rlsMode === 'enforced') {
+                if ($baseIncompatible || $row['relrowsecurity'] !== true || $row['relforcerowsecurity'] !== true) {
+                    $add('SCHEMA_TABLE_INCOMPATIBLE', $table);
+                } elseif ($effectiveRole !== null) {
+                    $rlsEligible = true;
+                }
+            } elseif ($baseIncompatible || $row['relrowsecurity'] !== false || $row['relforcerowsecurity'] !== false) {
                 $add('SCHEMA_TABLE_INCOMPATIBLE', $table);
             }
             $receipt = $row['receipt'];
@@ -43,6 +67,15 @@ final class ReadinessCatalog
             $columns = [];
             foreach ($this->rows($pdo, 'SELECT a.attname, format_type(a.atttypid,a.atttypmod) AS type, a.attnotnull, a.attidentity, a.attgenerated, co.collname AS collation, pg_get_expr(d.adbin,d.adrelid) AS default_expr FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum LEFT JOIN pg_collation co ON co.oid=a.attcollation WHERE a.attrelid=to_regclass(?) AND a.attnum>0 AND NOT a.attisdropped', [$table]) as $column) {
                 $columns[SchemaValues::text($column['attname'])] = $column;
+            }
+            if ($rlsEligible) {
+                $pendingRls[$tableName] = [
+                    'entity' => $entity,
+                    'spec' => $spec,
+                    'tableName' => $tableName,
+                    'table' => $table,
+                    'columns' => array_keys($columns),
+                ];
             }
             $required = SchemaValues::map($spec['columns']);
             $model = SchemaValues::map($spec['model']);
@@ -123,7 +156,169 @@ final class ReadinessCatalog
             }
         }
 
+        if ($rlsMode === 'enforced' && $effectiveRole !== null) {
+            $this->verifyPendingRls(pdo: $pdo, schema: $schema, effectiveRole: $effectiveRole, pendingRls: $pendingRls, problems: $problems);
+        }
+
         return $problems;
+    }
+
+    private function resolveEnforcedRole(PDO $pdo, ?string $rlsRole): ?string
+    {
+        $rows = $rlsRole === null
+            ? $this->rows($pdo, 'SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user', [])
+            : $this->rows($pdo, 'SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = ?', [$rlsRole]);
+        if ($rows === [] || $rows[0]['rolsuper'] !== false || $rows[0]['rolbypassrls'] !== false) {
+            return null;
+        }
+
+        return SchemaValues::text($rows[0]['rolname']);
+    }
+
+    /**
+     * @param  array<string, array{entity: string, spec: array<string, mixed>, tableName: string, table: string, columns: list<string>}>  $pendingRls
+     * @param  list<array{code:string, entity:string, component:mixed, step:string, path:string, action:string}>  $problems
+     */
+    private function verifyPendingRls(PDO $pdo, string $schema, string $effectiveRole, array $pendingRls, array &$problems): void
+    {
+        if ($pendingRls === []) {
+            return;
+        }
+
+        $policiesByTable = [];
+        foreach ($pendingRls as $tableName => $entry) {
+            $sql = "SELECT policyname, permissive, cmd, qual, with_check,
+                ('public' = ANY(roles) OR EXISTS (
+                         SELECT 1 FROM unnest(roles) AS r(role_name)
+                         WHERE r.role_name <> 'public'
+                           AND EXISTS (SELECT 1 FROM pg_roles pr WHERE pr.rolname = r.role_name)
+                           AND pg_has_role(CAST(? AS name), r.role_name, 'USAGE')
+                )) AS applies_to_role
+                FROM pg_policies WHERE schemaname = ? AND tablename = ?";
+            $policiesByTable[$tableName] = array_values(array_filter(
+                $this->rows($pdo, $sql, [$effectiveRole, $schema, $tableName]),
+                static fn (array $policy): bool => $policy['applies_to_role'] === true
+                    && strtoupper(SchemaValues::text($policy['permissive'])) === 'PERMISSIVE',
+            ));
+        }
+
+        $verified = [];
+        $failures = [];
+        do {
+            $progressed = false;
+            foreach ($pendingRls as $tableName => $entry) {
+                if (isset($verified[$tableName])) {
+                    continue;
+                }
+                $status = $this->evaluateTablePolicies(
+                    schema: $schema,
+                    tableName: $tableName,
+                    columns: $entry['columns'],
+                    policies: $policiesByTable[$tableName],
+                    verifiedParents: $this->verifiedParentKeys($schema, $entry['spec'], $verified),
+                );
+                if ($status === 'verified') {
+                    $verified[$tableName] = true;
+                    unset($failures[$tableName]);
+                    $progressed = true;
+                } else {
+                    $failures[$tableName] = $status;
+                }
+            }
+        } while ($progressed);
+
+        foreach ($pendingRls as $tableName => $entry) {
+            if (isset($verified[$tableName])) {
+                continue;
+            }
+            $problems[] = [
+                'code' => $failures[$tableName] ?? 'SCHEMA_RLS_POLICY_MISSING',
+                'entity' => $entry['entity'],
+                'component' => $entry['spec']['owner'],
+                'step' => 'catalog',
+                'path' => $entry['table'],
+                'action' => 'Restore valid tenant-isolated PostgreSQL policies across SELECT, INSERT, UPDATE, and DELETE for the runtime role.',
+            ];
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $spec
+     * @param  array<string, true>  $verified
+     * @return array<string, list<array<string, string>>>
+     */
+    private function verifiedParentKeys(string $schema, array $spec, array $verified): array
+    {
+        $parents = [];
+        foreach (SchemaValues::map($spec['foreign_keys']) as $value) {
+            $key = SchemaValues::map($value);
+            $parent = SchemaValues::text($key['table']);
+            if ($key['schema'] !== $schema || ! isset($verified[$parent])) {
+                continue;
+            }
+            $columns = $key['columns'];
+            $references = $key['references'];
+            if (is_array($columns) && is_array($references) && $columns !== [] && count($columns) === count($references)) {
+                $parents[$parent][] = array_combine(array_map(SchemaValues::text(...), $columns), array_map(SchemaValues::text(...), $references));
+            }
+        }
+
+        return $parents;
+    }
+
+    /**
+     * @param  list<string>  $columns
+     * @param  list<array<string, mixed>>  $policies
+     * @param  array<string, list<array<string, string>>>  $verifiedParents
+     */
+    private function evaluateTablePolicies(
+        string $schema,
+        string $tableName,
+        array $columns,
+        array $policies,
+        array $verifiedParents,
+    ): string {
+        if ($policies === []) {
+            return 'SCHEMA_RLS_POLICY_MISSING';
+        }
+
+        $covered = ['SELECT' => false, 'INSERT' => false, 'UPDATE' => false, 'DELETE' => false];
+        $hasInvalidPolicy = false;
+
+        foreach ($policies as $policy) {
+            $cmd = strtoupper(SchemaValues::text($policy['cmd']));
+            $qual = $policy['qual'];
+            $withCheck = $policy['with_check'];
+
+            $qualValid = is_string($qual) && RlsPredicateAnalyzer::isValid($qual, $schema, $tableName, $columns, $verifiedParents);
+            $insertCheckValid = is_string($withCheck) && RlsPredicateAnalyzer::isValid($withCheck, $schema, $tableName, $columns, $verifiedParents);
+            $checkOk = $withCheck === null || $insertCheckValid;
+
+            $policyValid = match ($cmd) {
+                'ALL', 'UPDATE' => $qualValid && $checkOk,
+                'SELECT', 'DELETE' => $qualValid,
+                'INSERT' => $insertCheckValid,
+                default => false,
+            };
+
+            if (! $policyValid) {
+                $hasInvalidPolicy = true;
+
+                continue;
+            }
+
+            if ($cmd === 'ALL') {
+                $covered = ['SELECT' => true, 'INSERT' => true, 'UPDATE' => true, 'DELETE' => true];
+            } elseif (array_key_exists($cmd, $covered)) {
+                $covered[$cmd] = true;
+            }
+        }
+
+        if ($hasInvalidPolicy) {
+            return 'SCHEMA_RLS_POLICY_INVALID';
+        }
+
+        return in_array(false, $covered, true) ? 'SCHEMA_RLS_POLICY_MISSING' : 'verified';
     }
 
     /** @return array<string, mixed> */

@@ -11,6 +11,6 @@ final class SurfaceServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
-        Surfaces::add($this->app, EdufyClassFeedSurface::class, CrmTaskDiscussionSurface::class, CrmTeamArticleSurface::class);
+        Surfaces::add($this->app, AcmeClassFeedSurface::class, CrmTaskDiscussionSurface::class, CrmTeamArticleSurface::class);
     }
 }

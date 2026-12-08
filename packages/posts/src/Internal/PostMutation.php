@@ -73,10 +73,10 @@ final class PostMutation implements OwnerMutation
         $this->publication = new PostPolicies($this->app)->assess(handle: $handle, post: $this->post);
 
         // Safety here authorizes recording a known moderation outcome, never publishing held/rejected content.
-        return new MutationRequest(action: $this->commandType(), subject: new AudienceSubject(key: 'posts.owner', spec: AudienceSpec::direct($actor), author: null,
+        return new MutationRequest(action: $this->commandType(), subject: new AudienceSubject(key: 'posts.owner', spec: AudienceSpec::direct($actor), author: $this->post->resource === null ? null : $actor,
             surface: $handle->surface, installation: $handle->actor->installation), intent: $this->post->publish ? 'publish' : 'write',
             safety: AuthorizationDecision::allow('posts.record_known_safety_outcome'), generation: 'posts.v1', target: $store->host($handle),
-            proposedAudience: $this->post->publish ? $this->audience : null);
+            proposedAudience: $this->post->publish ? $this->audience : null, resource: $this->post->resource);
     }
 
     public function lock(OperationHandle $handle): MutationSnapshot

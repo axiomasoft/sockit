@@ -310,6 +310,7 @@ it('binds content events to the committed owner revision while preserving the or
         expect($s->posts->edit(handle: $s->handle, post: $edit, command: $command)->isPublished())->toBeTrue();
         $event = new PostLifecycle($s)->event(2);
         expect($event['source_revision'])->toBe(2)->and($event['privacy_revision'])->toBe(2)
+            ->and($event['target_privacy_revision'])->toBe(1)
             ->and($event['payload'])->toEqual(['post' => $ref->toWire()]);
         expect($s->operations->lookup(handle: $s->handle, namespace: $command->namespace, key: $command->key)?->isSuccess())->toBeTrue();
         $s->connection()->table('panel_a.envelope_targets')->where('id', '42')->update(['privacy' => 2]);

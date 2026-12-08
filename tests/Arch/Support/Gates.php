@@ -32,7 +32,7 @@ final class Gates
     ];
 
     private const array FORBIDDEN = [
-        'Chatom', 'AzGuard', 'Edufy', 'Social', 'CoreX', 'SocKit\\Comments',
+        'Chatom', 'AzGuard', 'HostApp', 'Social', 'CoreX', 'SocKit\\Comments',
         'SocKit\\Forum', 'SocKit\\ChatomBridge', 'SocKit\\Posts', 'SocKit\\Reactions', 'SocKit\\Groups',
     ];
 
@@ -169,7 +169,7 @@ final class Gates
                 continue;
             }
             foreach (array_keys($data['require']) as $name) {
-                if (is_string($name) && ! in_array($name, ['axiomasoft/packman', 'axiomasoft/packman-plugins'], true) && preg_match('~^(axiomasoft|edufy|corex)/~i', $name) === 1) {
+                if (is_string($name) && ! in_array($name, ['axiomasoft/packman', 'axiomasoft/packman-plugins'], true) && preg_match('~^(axiomasoft|hostapp|corex)/~i', $name) === 1) {
                     $violations[] = self::violation('A7', $file, self::line($file, $name), 'Forbidden core require '.$name);
                 }
             }

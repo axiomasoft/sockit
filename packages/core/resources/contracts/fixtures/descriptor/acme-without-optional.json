@@ -1,5 +1,5 @@
 {
-  "fixture": "descriptor/edufy-roundtrip",
+  "fixture": "descriptor/acme-without-optional",
   "contract": "descriptor",
   "version": "1.0",
   "input": {
@@ -18,8 +18,7 @@
     "contour_levels": [
       "class",
       "school"
-    ],
-    "contour_level": "class"
+    ]
   },
   "expect": {
     "roundtrip": true

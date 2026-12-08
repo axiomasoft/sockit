@@ -93,7 +93,7 @@ final class ModuleGraphCompiler
             throw new InvalidModuleException($errors);
         }
         ksort($modules);
-        $active = $declarations = $settings = $features = $consumers = $schemaComponents = [];
+        $active = $declarations = $settings = $features = $consumers = $schemaComponents = $outboxGuards = [];
         foreach ($modules as $id => $module) {
             if (! in_array($id, $config->modules->enabled, true)) {
                 continue;
@@ -142,6 +142,7 @@ final class ModuleGraphCompiler
                 }
                 $settings[$id] = $merged;
                 $declarations[$id] = $declaration;
+                $outboxGuards[$id] = $draft->outboxGuards();
                 $active[$id] = $manifests[$id];
             } catch (InvalidModuleException $error) {
                 array_push($errors, ...$error->errors);
@@ -158,7 +159,7 @@ final class ModuleGraphCompiler
             throw new InvalidModuleException($errors);
         }
 
-        return $this->draft = new CompiledModuleGraph(manifests: $active, declarations: $declarations, settings: $settings, schemaComponents: $schemaComponents);
+        return $this->draft = new CompiledModuleGraph(manifests: $active, declarations: $declarations, settings: $settings, schemaComponents: $schemaComponents, outboxResourceGuards: $outboxGuards);
     }
 
     public function publish(CompiledModuleGraph $draft): void

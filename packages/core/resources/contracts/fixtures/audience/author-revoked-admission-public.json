@@ -18,9 +18,9 @@
       },
       "author": "user:1",
       "surface": {
-        "panel": "edufy.community",
-        "kind": "edufy.class-feed",
-        "host": "edufy.class:42",
+        "panel": "acme.community",
+        "kind": "acme.class-feed",
+        "host": "acme.class:42",
         "incarnation": 1
       },
       "surface_archived": false,
@@ -32,7 +32,7 @@
       {
         "actor": "user:1",
         "level": "class",
-        "contour": "edufy.class:42",
+        "contour": "acme.class:42",
         "membership": "live"
       }
     ],

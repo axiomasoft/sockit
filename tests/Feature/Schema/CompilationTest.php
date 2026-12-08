@@ -139,7 +139,7 @@ return \Illuminate\Foundation\Application::configure(basePath: __DIR__.'/..')
 BOOT);
     $files->put(path: $root.'/config/sockit.php', contents: '<?php return '.var_export(['panels' => [SchemaPanel::class], 'modules' => ['enabled' => ['acme.demo-targets', 'acme.demo-links']]], true).';');
     $run = static function (string $command) use ($root): string {
-        $process = new Process([PHP_BINARY, dirname(__DIR__, 2).'/Fixtures/Schema/console.php', $root, $command], env: ['APP_ENV' => 'testing', 'APP_CONFIG_CACHE' => $root.'/bootstrap/cache/config.php']);
+        $process = new Process([PHP_BINARY, dirname(__DIR__, 2).'/Fixtures/Schema/console.php', $root, $command], env: ['APP_ENV' => 'testing', 'DB_CONNECTION' => 'pgsql', 'APP_CONFIG_CACHE' => $root.'/bootstrap/cache/config.php']);
         $process->mustRun();
 
         return $process->getOutput();

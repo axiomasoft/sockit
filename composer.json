@@ -38,7 +38,7 @@
         }
     ],
     "require": {
-        "php": "^8.4",
+        "php": ">=8.4 <8.7",
         "axiomasoft/sockit": "^0.1@dev"
     },
     "require-dev": {

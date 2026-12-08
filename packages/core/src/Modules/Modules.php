@@ -12,6 +12,7 @@ use SocKit\Modules\Contracts\ModuleSettingsSchema;
 use SocKit\Modules\Internal\CompiledModuleGraph;
 use SocKit\Modules\Internal\ModuleGraphCompiler;
 use SocKit\Operations\Contracts\OutboxConsumer;
+use SocKit\Operations\Contracts\OutboxResourceGuard;
 use SocKit\Schema\Contracts\SchemaContribution;
 use SocKit\Schema\SchemaComponent;
 use SocKit\Surfaces\Contracts\TargetResolver;
@@ -93,5 +94,11 @@ final readonly class Modules
     public function settings(): array
     {
         return $this->graph->settings;
+    }
+
+    /** @return array<string, array<string, class-string<OutboxResourceGuard>>> */
+    public function outboxResourceGuards(): array
+    {
+        return $this->graph->outboxResourceGuards;
     }
 }

@@ -226,3 +226,126 @@ it('runs resolver constructor probes inside the same read-only boundary', functi
         $f->cleanup();
     }
 })->with(['read', 'write']);
+
+it('verifies ENABLE + FORCE RLS and pg_policies under rls_mode=enforced and enforces tenant isolation on runtime reads', function (): void {
+    $f = new MigrationFixture(selected: true);
+    try {
+        expect($f->command()['exit'])->toBe(0)->and($f->migrate()['exit'])->toBe(0);
+        $doctor = new DoctorConsumer($f);
+        $f->pg->owner->exec('CREATE ROLE sockit_rls_probe NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS');
+        $enforced = ['sockit.storage.rls_mode' => 'enforced', 'sockit.storage.rls_role' => 'sockit_rls_probe'];
+
+        // Missing RLS under enforced mode fails closed.
+        $noRls = $doctor->run(['config' => $enforced]);
+        expect($noRls['exit'])->toBe(1)
+            ->and(DoctorConsumer::field($noRls, 'data', 'errors'))->toContain('SCHEMA_TABLE_INCOMPATIBLE');
+
+        $head = Scenario::object(json_decode((string) file_get_contents($f->manifests()[0]), true, flags: JSON_THROW_ON_ERROR));
+        $entities = Scenario::object(Scenario::object($head['physical'])['entities']);
+        foreach ($entities as $spec) {
+            $table = Scenario::text(Scenario::object($spec)['table']);
+            $f->pg->owner->exec("ALTER TABLE panel_a.{$table} ENABLE ROW LEVEL SECURITY");
+            $f->pg->owner->exec("ALTER TABLE panel_a.{$table} FORCE ROW LEVEL SECURITY");
+        }
+
+        // Enabled + forced RLS without pg_policies still fails closed.
+        $noPolicies = $doctor->run(['config' => $enforced]);
+        expect($noPolicies['exit'])->toBe(1)
+            ->and(DoctorConsumer::field($noPolicies, 'data', 'errors'))->toContain('SCHEMA_RLS_POLICY_MISSING');
+
+        foreach ($entities as $spec) {
+            $specObj = Scenario::object($spec);
+            $table = Scenario::text($specObj['table']);
+            $columns = Scenario::object($specObj['columns']);
+            $predicate = match (true) {
+                array_key_exists('installation', $columns) => "installation = current_setting('app.tenant', true)",
+                array_key_exists('source_installation', $columns) => "source_installation = current_setting('app.tenant', true)",
+                default => "split_part(namespace, '/', 1) = current_setting('app.tenant', true)",
+            };
+            $f->pg->owner->exec("CREATE POLICY tenant_isolation ON panel_a.{$table} FOR ALL USING ({$predicate})");
+        }
+
+        // Default rls_mode=disabled remains backwards-compatible (rejects RLS tables).
+        expect($doctor->run()['exit'])->toBe(1);
+
+        // Permissive catch-all policy (USING (true)) fails closed even with ENABLE+FORCE RLS.
+        $f->pg->owner->exec('CREATE POLICY permissive_all ON panel_a.driver_article_demo_targets FOR ALL USING (true)');
+        $permissive = $doctor->run(['config' => $enforced]);
+        expect($permissive['exit'])->toBe(1)
+            ->and(DoctorConsumer::field($permissive, 'data', 'errors'))->toContain('SCHEMA_RLS_POLICY_INVALID');
+        $f->pg->owner->exec('DROP POLICY permissive_all ON panel_a.driver_article_demo_targets');
+
+        // OR true / invalid WITH CHECK fail closed.
+        $f->pg->owner->exec('CREATE POLICY bad_with_check ON panel_a.driver_article_demo_targets FOR INSERT WITH CHECK (true)');
+        $badInsert = $doctor->run(['config' => $enforced]);
+        expect($badInsert['exit'])->toBe(1)
+            ->and(DoctorConsumer::field($badInsert, 'data', 'errors'))->toContain('SCHEMA_RLS_POLICY_INVALID');
+        $f->pg->owner->exec('DROP POLICY bad_with_check ON panel_a.driver_article_demo_targets');
+
+        // Partial command coverage (SELECT only, missing INSERT/UPDATE/DELETE) fails closed.
+        $f->pg->owner->exec('DROP POLICY tenant_isolation ON panel_a.driver_article_demo_targets');
+        $f->pg->owner->exec("CREATE POLICY select_only ON panel_a.driver_article_demo_targets FOR SELECT USING (installation = current_setting('app.tenant', true))");
+        $selectOnly = $doctor->run(['config' => $enforced]);
+        expect($selectOnly['exit'])->toBe(1)
+            ->and(DoctorConsumer::field($selectOnly, 'data', 'errors'))->toContain('SCHEMA_RLS_POLICY_MISSING');
+        $f->pg->owner->exec('DROP POLICY select_only ON panel_a.driver_article_demo_targets');
+
+        // Tautological predicate without column binding (current_setting(...) <> '') fails closed.
+        $f->pg->owner->exec("CREATE POLICY non_column_pred ON panel_a.driver_article_demo_targets FOR ALL USING (current_setting('app.tenant', true) <> '')");
+        $nonCol = $doctor->run(['config' => $enforced]);
+        expect($nonCol['exit'])->toBe(1)
+            ->and(DoctorConsumer::field($nonCol, 'data', 'errors'))->toContain('SCHEMA_RLS_POLICY_INVALID');
+        $f->pg->owner->exec('DROP POLICY non_column_pred ON panel_a.driver_article_demo_targets');
+
+        $f->pg->owner->exec("CREATE POLICY tenant_isolation ON panel_a.driver_article_demo_targets FOR ALL USING (installation = current_setting('app.tenant', true))");
+
+        // Valid PUBLIC policies cannot constrain the implicit superuser connection.
+        $implicitRole = $doctor->run(['config' => ['sockit.storage.rls_mode' => 'enforced']]);
+        expect($implicitRole['exit'])->toBe(1)
+            ->and(DoctorConsumer::field($implicitRole, 'data', 'errors'))->toContain('SCHEMA_RLS_ROLE_INVALID');
+
+        // Runtime non-superuser RLS isolation and explicit rls_role verification.
+        $f->pg->owner->exec("INSERT INTO panel_a.driver_article_demo_targets (id, installation, panel, external_key, enabled) VALUES ('019a1ba0-0000-7000-8000-000000000099', 'tenant-a', 'acme.article', 'k-1', true)");
+        $f->pg->owner->exec('CREATE ROLE sockit_rls_bypass NOSUPERUSER BYPASSRLS');
+        $f->pg->owner->exec('GRANT USAGE ON SCHEMA panel_a TO sockit_rls_probe');
+        $f->pg->owner->exec('GRANT SELECT ON panel_a.driver_article_demo_targets TO sockit_rls_probe');
+        try {
+            // Superuser or BYPASSRLS runtime role configured as rls_role fails closed.
+            $bypassRole = $doctor->run(['config' => ['sockit.storage.rls_mode' => 'enforced', 'sockit.storage.rls_role' => 'sockit_rls_bypass']]);
+            expect($bypassRole['exit'])->toBe(1)
+                ->and(DoctorConsumer::field($bypassRole, 'data', 'errors'))->toContain('SCHEMA_RLS_ROLE_INVALID');
+
+            // Valid non-superuser NOBYPASSRLS role with applicable policies passes.
+            $roleReady = $doctor->run(['config' => $enforced]);
+            expect($roleReady['exit'])->toBe(0, json_encode($roleReady['data'], JSON_THROW_ON_ERROR));
+
+            // Policy granted to an unrelated role excludes sockit_rls_probe and fails closed.
+            $f->pg->owner->exec('DROP POLICY tenant_isolation ON panel_a.driver_article_demo_targets');
+            $f->pg->owner->exec("CREATE POLICY wrong_role ON panel_a.driver_article_demo_targets FOR ALL TO sockit_rls_bypass USING (installation = current_setting('app.tenant', true))");
+            $roleMissing = $doctor->run(['config' => $enforced]);
+            expect($roleMissing['exit'])->toBe(1)
+                ->and(DoctorConsumer::field($roleMissing, 'data', 'errors'))->toContain('SCHEMA_RLS_POLICY_MISSING');
+            $f->pg->owner->exec('DROP POLICY wrong_role ON panel_a.driver_article_demo_targets');
+            $f->pg->owner->exec("CREATE POLICY tenant_isolation ON panel_a.driver_article_demo_targets FOR ALL TO sockit_rls_probe USING (installation = current_setting('app.tenant', true))");
+
+            $f->pg->owner->beginTransaction();
+            $f->pg->owner->exec('SET LOCAL ROLE sockit_rls_probe');
+            $f->pg->owner->exec("SET LOCAL app.tenant = 'tenant-a'");
+            expect((int) PgTarget::query($f->pg->owner, 'SELECT count(*) FROM panel_a.driver_article_demo_targets')->fetchColumn())->toBe(1);
+            $f->pg->owner->exec("SET LOCAL app.tenant = 'tenant-b'");
+            expect((int) PgTarget::query($f->pg->owner, 'SELECT count(*) FROM panel_a.driver_article_demo_targets')->fetchColumn())->toBe(0);
+            $f->pg->owner->rollBack();
+        } finally {
+            if ($f->pg->owner->inTransaction()) {
+                $f->pg->owner->rollBack();
+            }
+            $f->pg->owner->exec('DROP POLICY IF EXISTS tenant_isolation ON panel_a.driver_article_demo_targets');
+            $f->pg->owner->exec('REVOKE ALL ON panel_a.driver_article_demo_targets FROM sockit_rls_probe');
+            $f->pg->owner->exec('REVOKE USAGE ON SCHEMA panel_a FROM sockit_rls_probe');
+            $f->pg->owner->exec('DROP ROLE IF EXISTS sockit_rls_bypass');
+        }
+    } finally {
+        $f->pg->owner->exec('DROP ROLE IF EXISTS sockit_rls_probe');
+        $f->cleanup();
+    }
+});

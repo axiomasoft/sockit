@@ -13,15 +13,15 @@ it('commits one state revision receipt and outbox and replays only original refe
     try {
         $first = $s->execute();
         expect($first->isSuccess())->toBeTrue();
-        $receipts = $s->base->db->capsule->getConnection('owner_a')->table('panel_a.a_receipts');
-        $guard = $receipts->value('guard_context');
+        $connection = $s->base->db->capsule->getConnection('owner_a');
+        $guard = $connection->table('panel_a.a_receipts')->value('guard_context');
         $context = is_string($guard) ? json_decode($guard, true, flags: JSON_THROW_ON_ERROR) : null;
         if (! is_array($context)) {
             throw new RuntimeException('Expected receipt guard context');
         }
         expect(array_key_exists('resource', $context))->toBeFalse();
         $second = $s->execute();
-        $receipts->update(['guard_context' => CanonicalJson::encode([...$context, 'resource' => null])]);
+        $connection->table('panel_a.a_receipts')->update(['guard_context' => CanonicalJson::encode([...$context, 'resource' => null])]);
         expect($s->execute()->toWire())->toBe($first->toWire());
         $lookup = $s->operations->lookup(handle: $s->handle, namespace: $s->command()->namespace, key: $s->command()->key);
         expect($second->toWire())->toBe($first->toWire())->and($lookup?->toWire())->toBe($first->toWire())

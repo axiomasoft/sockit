@@ -2,7 +2,7 @@
     "name": "acme/sockit-consumer",
     "type": "project",
     "require": {
-        "php": "^8.4",
+        "php": "^8.5",
         "laravel/framework": "^13.0",
         "axiomasoft/sockit": "^0.1@dev"
     },

@@ -78,7 +78,9 @@ it('rejects a case-insensitive Composer classmap collision outside the app mappi
 it('validates all staged PHP before installing any final file', function (): void {
     $plan = GenerationFixture::current()->plan();
     $sources = $plan->sources;
-    $sources[array_key_last($sources)] = '<?php invalid php syntax;';
+    $lastKey = array_key_last($sources);
+    expect($lastKey)->toBeString();
+    $sources[$lastKey] = '<?php invalid php syntax;';
     $before = GenerationFixture::current()->tree();
     expect(fn () => new ExclusiveWriter()->install(new GenerationPlan(root: $plan->root, sources: $sources, manifest: $plan->manifest)))->toThrow(GenerationFailure::class);
     expect(GenerationFixture::current()->tree())->toBe($before);

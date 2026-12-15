@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   quality:
-    name: PHP 8.4
+    name: PHP 8.5
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -22,12 +22,15 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Checkout Packman v0.1.2
-        run: git clone --depth 1 --branch v0.1.2 https://github.com/axiomasoft/packman.git "${GITHUB_WORKSPACE}/../packman"
+        run: |
+          git init --quiet "${GITHUB_WORKSPACE}/../packman"
+          git -C "${GITHUB_WORKSPACE}/../packman" fetch --quiet --depth 1 https://github.com/axiomasoft/packman.git 909b7472e57af20eb65e85bbc7434a2c912655bb
+          git -C "${GITHUB_WORKSPACE}/../packman" checkout --quiet --detach FETCH_HEAD
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:
-          php-version: "8.4"
+          php-version: "8.5"
           extensions: ctype, curl, dom, fileinfo, mbstring, openssl, pcntl, tokenizer, xml, zip, intl, bcmath, pdo_sqlite, sqlite3, pdo_pgsql
           coverage: none
           tools: composer:v2

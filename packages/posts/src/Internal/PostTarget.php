@@ -79,6 +79,7 @@ final class PostTarget implements TargetResolver, TargetWriteFence
             || $sample->privacyRevision != $resolved->privacyRevision || ! $sample->write->canWrite()) {
             return AuthorizationDecision::unknown('posts.target_preparation_unproven');
         }
+        $this->app->make(OperationHandles::class)->assertLocalOwner($handle, $connection, write: true);
         // Host -> owned post -> reaction, matching post lifecycle's host fence then owner row.
         // Only the public local fence runs here; host/audience/action resolution stays outside tx.
         $this->app->make(OperationHandles::class)->recheckTarget(handle: $handle, resolved: $host)->requireAllowed();

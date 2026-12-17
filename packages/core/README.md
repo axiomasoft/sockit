@@ -15,3 +15,16 @@ Panel-bound Eloquent models support SQLite tables owned by the host. The social 
 Before any changes, `sockit:panel:migrations <panel> --upgrade` checks a configured SQLite file in read-only mode for the preview receipt columns, including custom table names. `MIGRATION_PREVIEW_SQLITE_RECEIPTS_INCOMPATIBLE` identifies that format. Preview receipts lack the evidence needed to authorize replay. Preserve the SQLite source for historical access and create a separate PostgreSQL database for new writes.
 
 Inspect the source with `sqlite3 -readonly preview.sqlite ".schema"`. Export a consistent historical snapshot with `sqlite3 -readonly preview.sqlite ".dump" > preview-export.sql` to a new destination file. This export belongs to the preview schema. The `archive/sockit-packman-preview` branch retains the matching code.
+
+## Host-managed owner transactions
+
+Hosts that need a verified SQL context can register `SocKit\Operations\Contracts\OwnerTransactionRunner` as a scoped service before resolving any operations. The container and rehydrated worker use the host binding. Without it, SocKit keeps its existing local reads and owns its transactions. The storage map on the panel selects the connection in both cases.
+
+Both methods receive the selected Laravel connection, the current operation handle, an optional command namespace and a synchronous closure. Start at depth zero. Establish the trusted context and invoke the closure once at depth one on the same write PDO. Return the materialized value unchanged after commit. Roll back on failure, preserve the exception and leave depth zero. Do not retry the closure, reconnect or let a cursor escape.
+
+- `read` covers the surface sample, receipt guard context, single-post target, exact revision, current post checks during relay and projection event selection. Finish each read and release any locks before the next provider call.
+- `transaction` requires PostgreSQL READ COMMITTED. Receipt arbitration, local fences, post, revision and outbox share a single transaction. Recovery locks the receipt in its own transaction. Audience and host authorization run outside those transactions.
+
+After an interrupted acknowledgement, use `Posts::lookup` with the original handle, namespace and key. Replay rechecks current authority and reads the acknowledged revision. A failed result read can follow a successful commit. Never generate a replacement key to recover it.
+
+This contract covers handle-bound operations. Batch discovery in `Posts::readMany` starts before a handle exists and requires separate host routing.

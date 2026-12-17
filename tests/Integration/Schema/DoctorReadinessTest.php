@@ -349,3 +349,29 @@ it('verifies ENABLE + FORCE RLS and pg_policies under rls_mode=enforced and enfo
         $f->cleanup();
     }
 });
+
+it('matches required columns independently of constraint names and rejects unvalidated and extra constraints', function (): void {
+    $fixture = new MigrationFixture(selected: true);
+    try {
+        expect($fixture->command()['exit'])->toBe(0)->and($fixture->migrate()['exit'])->toBe(0);
+        $db = $fixture->pg->owner;
+        $doctor = new DoctorConsumer($fixture);
+        $alter = 'ALTER TABLE panel_a.driver_article_demo_targets ';
+        expect($doctor->run()['exit'])->toBe(0);
+        $db->exec($alter.'ALTER COLUMN external_key DROP NOT NULL');
+        expect(DoctorConsumer::field($doctor->run(), 'data', 'errors'))->toContain('SCHEMA_COLUMN_INCOMPATIBLE');
+        if ((int) SchemaValues::text($db->getAttribute(PDO::ATTR_SERVER_VERSION)) >= 18) {
+            $db->exec($alter.'ADD CONSTRAINT host_required_key NOT NULL external_key NOT VALID');
+            expect(DoctorConsumer::field($doctor->run(), 'data', 'errors'))->toContain('SCHEMA_CONSTRAINT_INCOMPATIBLE');
+            $db->exec($alter.'VALIDATE CONSTRAINT host_required_key');
+        } else {
+            // Earlier supported releases expose nullability on pg_attribute only.
+            $db->exec($alter.'ALTER COLUMN external_key SET NOT NULL');
+        }
+        expect($doctor->run()['exit'])->toBe(0);
+        $db->exec($alter.'ADD CONSTRAINT misleading_not_null CHECK (external_key IS NOT NULL)');
+        expect(DoctorConsumer::field($doctor->run(), 'data', 'errors'))->toContain('SCHEMA_CONSTRAINT_INCOMPATIBLE');
+    } finally {
+        $fixture->cleanup();
+    }
+});

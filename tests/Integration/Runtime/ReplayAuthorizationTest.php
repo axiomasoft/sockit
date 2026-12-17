@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Connection;
 use SocKit\Actors\ActorContexts;
 use SocKit\Audience\AudienceGate;
 use SocKit\Audience\Data\AudienceSpec;
@@ -10,7 +11,9 @@ use SocKit\Audience\Data\AuthorizationDecision;
 use SocKit\Audience\Data\GroupRef;
 use SocKit\Errors\Enums\ProblemCode;
 use SocKit\Operations\Contracts\MissingReceiptPolicy;
+use SocKit\Operations\Contracts\OwnerTransactionRunner;
 use SocKit\Operations\Data\CommandEnvelope;
+use SocKit\Operations\Data\OperationHandle;
 use SocKit\Operations\Internal\Storage\OwnerStorage;
 use SocKit\Operations\OperationHandles;
 use SocKit\Support\Data\CommandKey;
@@ -317,6 +320,54 @@ it('binds content events to the committed owner revision while preserving the or
         $lookup = $s->operations->lookup(handle: $s->handle, namespace: $command->namespace, key: $command->key);
         expect($lookup?->problem)->toBe(ProblemCode::AuthorizationUnknown)->and($lookup?->resource)->toBeNull()->and($lookup?->revision)->toBeNull();
         expect($s->counts())->toBe(['posts' => 1, 'revisions' => 2, 'receipts' => 2, 'outbox' => 2]);
+    } finally {
+        $s->cleanup();
+    }
+});
+
+it('checks current scope again between owner reads and denies revoked recovery before locking', function (): void {
+    $s = new EnvelopeScenario;
+    try {
+        $command = $s->command();
+        expect($s->execute($command)->isSuccess())->toBeTrue();
+        $runner = new class implements OwnerTransactionRunner
+        {
+            public int $reads = 0;
+
+            public int $locks = 0;
+
+            public ?Closure $switch = null;
+
+            public function read(Connection $connection, OperationHandle $handle, ?CommandNamespace $namespace, Closure $read): mixed
+            {
+                $this->reads++;
+                $result = $connection->transaction($read);
+                if ($this->switch !== null) {
+                    ($this->switch)();
+                    $this->switch = null;
+                }
+
+                return $result;
+            }
+
+            public function transaction(Connection $connection, OperationHandle $handle, ?CommandNamespace $namespace, Closure $write): mixed
+            {
+                $this->locks++;
+
+                return $connection->transaction($write);
+            }
+        };
+        $s->base->app->instance(OwnerTransactionRunner::class, $runner);
+        $s->base->app->forgetInstance(OwnerStorage::class);
+        $lookup = fn () => $s->operations->lookup($s->handle, $command->namespace, $command->key);
+        $runner->switch = fn () => $s->base->fake->actors->actingAs(RuntimeScenario::actor(generation: '2'));
+        expect($lookup()?->isSuccess())->toBeFalse()->and($runner->reads)->toBe(1)->and($runner->locks)->toBe(0);
+        $s->base->fake->actors->actingAs(RuntimeScenario::actor());
+        $s->base->fake->authorizer->deny(EnvelopeMutation::TYPE, 'fixture.revoked');
+        expect($lookup()?->problem)->toBe(ProblemCode::AuthorizationDenied)->and($runner->locks)->toBe(0);
+        $s->base->fake->authorizer->allow(EnvelopeMutation::TYPE);
+        expect($lookup()?->isSuccess())->toBeTrue()->and($runner->locks)->toBe(1)
+            ->and($s->counts())->toBe(['effects' => 1, 'revision' => 2, 'receipts' => 1, 'outbox' => 1]);
     } finally {
         $s->cleanup();
     }

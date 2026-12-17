@@ -9,6 +9,7 @@ use Illuminate\Database\ConnectionResolverInterface;
 use Packman\Attributes\Internal;
 use SocKit\Actors\ActorContexts;
 use SocKit\Actors\Contracts\TenantResolver;
+use SocKit\Operations\Contracts\OwnerTransactionRunner;
 use SocKit\Operations\Internal\Storage\OwnerStorage;
 use SocKit\Operations\OperationHandles;
 use SocKit\Operations\OutboxRelay;
@@ -28,7 +29,8 @@ final class WorkerRuntime
         $handles = new OperationHandles(actors: $actors, panels: $host->make(PanelDefinitions::class), surfaces: $host->make(SurfaceDefinitions::class), app: $app);
         $app->instance(abstract: ActorContexts::class, instance: $actors);
         $app->instance(abstract: OperationHandles::class, instance: $handles);
-        $app->instance(abstract: OwnerStorage::class, instance: new OwnerStorage(connections: $host->make(ConnectionResolverInterface::class), handles: $handles));
+        $app->instance(abstract: OwnerStorage::class, instance: new OwnerStorage(connections: $host->make(ConnectionResolverInterface::class), handles: $handles,
+            runner: $host->bound(OwnerTransactionRunner::class) ? $host->make(OwnerTransactionRunner::class) : null));
         $app->instance(abstract: OutboxRelay::class, instance: new OutboxRelay($app));
 
         return $app;

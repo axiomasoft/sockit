@@ -88,7 +88,7 @@ final readonly class ReceiptLedger
      * then current subject guards outside tx before requesting the result. */
     public function context(CommandNamespace $namespace, CommandKey $key): ?string
     {
-        $row = $this->owner->table('receipts')->where('namespace', $namespace->toWire())->where('command_key', $key->value)->first();
+        $row = $this->owner->read(fn () => $this->owner->table('receipts')->where('namespace', $namespace->toWire())->where('command_key', $key->value)->first());
         if ($row === null) {
             return null;
         }

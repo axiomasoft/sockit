@@ -26,6 +26,7 @@ use SocKit\Posts\Data\PostView;
 use SocKit\Posts\Enums\PublicationState;
 use SocKit\Support\CanonicalJson;
 use SocKit\Support\Data\ActorRef;
+use SocKit\Support\Data\CommandNamespace;
 use SocKit\Support\Data\ResourceRef;
 use SocKit\Support\Data\Revision;
 use SocKit\Support\Enums\ResourceKind;
@@ -52,7 +53,10 @@ final readonly class PostStore
         $storage = $handle->panel->storage;
         $table = ($storage->schema === null ? '' : $storage->schema.'.').($storage->tables[$entity] ?? throw new PostException(ProblemCode::ConfigurationInvalid));
 
-        return $this->app->make(ConnectionResolverInterface::class)->connection($storage->connection)->table($table);
+        $connection = $this->app->make(ConnectionResolverInterface::class)->connection($storage->connection);
+        $this->app->make(OperationHandles::class)->assertLocalOwner($handle, $connection);
+
+        return $connection->table($table);
     }
 
     public function host(OperationHandle $handle): TargetRef
@@ -86,8 +90,14 @@ final readonly class PostStore
         if ($resource->kind !== ResourceKind::Post || ! $resource->panel->equals($handle->surface->panel)) {
             throw new PostException(ProblemCode::PanelBindingMismatch);
         }
-        $query = $this->table($handle, 'posts')->where('id', $resource->id);
-        $raw = ($lock ? $query->lockForUpdate() : $query)->first();
+        if ($lock) {
+            $query = $this->table($handle, 'posts')->where('id', $resource->id);
+            $this->app->make(OperationHandles::class)->assertLocalOwner($handle, $query->getConnection(), write: true);
+            $raw = $query->lockForUpdate()->first();
+        } else {
+            $raw = $this->app->make(OperationHandles::class)->readOwner($handle,
+                fn () => $this->table($handle, 'posts')->where('id', $resource->id)->first());
+        }
         if ($raw === null) {
             throw new PostException(ProblemCode::ContentHidden);
         }
@@ -352,12 +362,18 @@ final readonly class PostStore
         return $views;
     }
 
+    public function revisionRow(OperationHandle $handle, ResourceRef $resource, Revision $revision, ?CommandNamespace $namespace = null): ?\stdClass
+    {
+        return $this->app->make(OperationHandles::class)->readOwner($handle,
+            fn () => $this->table($handle, 'post_revisions')->where('post_id', $resource->id)->where('revision', $revision->value)->first(), $namespace);
+    }
+
     /** @param array<string, mixed> $row */
     public function view(OperationHandle $handle, ResourceRef $resource, array $row, ?Revision $revision = null): PostView
     {
         $published = $row['published_at'] ?? null;
         if ($revision !== null) {
-            $raw = $this->table($handle, 'post_revisions')->where('post_id', $resource->id)->where('revision', $revision->value)->first();
+            $raw = $this->revisionRow($handle, $resource, $revision);
             if ($raw === null) {
                 throw new PostException(ProblemCode::ContentHidden);
             }

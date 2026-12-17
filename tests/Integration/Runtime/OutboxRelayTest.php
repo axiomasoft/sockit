@@ -2,11 +2,14 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Connection;
 use SocKit\Audience\Data\AudienceVerdict;
 use SocKit\Configuration\Exceptions\InvalidConfigurationException;
 use SocKit\Configuration\SocKitConfig;
 use SocKit\Errors\Enums\ProblemCode;
+use SocKit\Operations\Contracts\OwnerTransactionRunner;
 use SocKit\Operations\Data\DeliveryResult;
+use SocKit\Operations\Data\OperationHandle;
 use SocKit\Operations\Enums\ReplayMode;
 use SocKit\Operations\Internal\Outbox\OutboxException;
 use SocKit\Operations\Internal\Outbox\OutboxStore;
@@ -14,6 +17,7 @@ use SocKit\Operations\Internal\Storage\OwnerStorage;
 use SocKit\Operations\Internal\Storage\SurfaceInstances;
 use SocKit\Operations\OperationHandles;
 use SocKit\Operations\OutboxRelay;
+use SocKit\Support\Data\CommandNamespace;
 use SocKit\Support\Data\HostEntityRef;
 use SocKit\Support\Data\Revision;
 use SocKit\Support\Ids;
@@ -202,22 +206,44 @@ it('quarantines disabled or missing consumers durably without resolving them or 
     }
 });
 
-it('rebuilds projections without delivery effects or suppressing a later live inbox effect', function (): void {
+it('rebuilds projections without delivery effects or suppressing a later live inbox effect', function (bool $bound): void {
     $s = new OutboxScenario;
     try {
+        $s->app->forgetInstance(OwnerStorage::class);
+        if ($bound) {
+            $s->app->instance(OwnerTransactionRunner::class, new class implements OwnerTransactionRunner
+            {
+                public function read(Connection $connection, OperationHandle $handle, ?CommandNamespace $namespace, Closure $read): mixed
+                {
+                    return $connection->transaction($read);
+                }
+
+                public function transaction(Connection $connection, OperationHandle $handle, ?CommandNamespace $namespace, Closure $write): mixed
+                {
+                    return $connection->transaction($write);
+                }
+            });
+        }
         $s->append($s->event());
+        $lease = $s->store()->claim() ?? throw new RuntimeException('Missing live lease');
+        $state = fn () => PgTarget::query($s->db->owner, 'SELECT deliveries::text FROM panel_a.driver_a_outbox')->fetchColumn();
+        $before = $state();
+        expect($before)->toContain($lease->token);
         $relay = $s->app->make(OutboxRelay::class);
         foreach ([1, 2] as $run) {
             $result = $relay->poll(handle: $s->handle(), mode: ReplayMode::ProjectionOnly);
+            expect($state())->toBe($before);
             expect($result)->toHaveCount(1)->and($result[0]->isSuccess())->toBeTrue()->and($s->count('projections'))->toBe(1)
                 ->and($s->count('inbox'))->toBe(0)->and($s->count())->toBe(0)->and($s->consumer->deliveries)->toBe(0);
         }
+        usleep(1100000); // Let the original live lease expire.
         expect($relay->poll($s->handle())[0]->isSuccess())->toBeTrue()->and($s->count())->toBe(1)->and($s->consumer->deliveries)->toBe(1);
+        expect($relay->poll($s->handle()))->toBe([])->and($s->consumer->deliveries)->toBe(1);
         expect(array_unique($s->consumer->ownerLevels))->toBe([0]);
     } finally {
         $s->cleanup();
     }
-});
+})->with(['legacy' => false, 'runner' => true]);
 
 it('rejects current access, deleted state and stale/corrupt immutable events before consume', function (string $fault, ProblemCode $problem): void {
     $s = new OutboxScenario;

@@ -32,7 +32,7 @@ final readonly class SurfaceInstances
     /** Sample local generations before remote guards. No lock and no authority conferred. */
     public function current(): ?SurfaceInstance
     {
-        $row = $this->query('surface_instances')->first();
+        $row = $this->owner->read(fn () => $this->query('surface_instances')->first());
 
         return $row === null ? null : $this->hydrate($row);
     }

@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Connection;
 use Illuminate\Database\Events\QueryExecuted;
 use SocKit\Actors\Data\ActorContext;
 use SocKit\Actors\Enums\ActorKind;
@@ -12,7 +13,10 @@ use SocKit\Audience\Data\AuthorizationDecision;
 use SocKit\Audience\Data\GroupRef;
 use SocKit\Errors\Enums\ProblemCode;
 use SocKit\Errors\Exceptions\SocKitException;
+use SocKit\Operations\Contracts\OwnerTransactionRunner;
 use SocKit\Operations\Data\CommandEnvelope;
+use SocKit\Operations\Data\OperationHandle;
+use SocKit\Operations\Internal\Storage\OwnerStorage;
 use SocKit\Operations\OperationHandles;
 use SocKit\Posts\Contracts\ContentSafety;
 use SocKit\Posts\Contracts\MediaResolver;
@@ -32,6 +36,7 @@ use SocKit\Tests\Fixtures\Runtime\RuntimeScenario;
 use SocKit\Tests\Fixtures\Social\MediaAdapter;
 use SocKit\Tests\Fixtures\Social\PostScenario;
 use SocKit\Tests\Fixtures\Social\SafetyAdapter;
+use SocKit\Tests\Integration\Support\PgTarget;
 use SocKit\Tests\Unit\Audience\Support\Scenario;
 
 it('creates and edits immutable published revisions through the real owner envelope', function (): void {
@@ -340,6 +345,94 @@ it('applies configured body size and formats and preserves the original revision
         $result = $s->posts->create($s->handle, $post, $s->command($post, key: 'post.limits.accepted.01'));
         $resource = $result->operation->resource ?? throw new RuntimeException;
         expect($s->posts->revision($s->handle, $resource, new Revision(1))->format)->toBe('markdown');
+    } finally {
+        $s->cleanup();
+    }
+});
+
+it('recovers the exact published revision after an interrupted result read without a second effect', function (): void {
+    $s = new PostScenario;
+    try {
+        $db = $s->connection();
+        $post = $s->post();
+        $command = $s->command($post);
+        $runner = new class($db) implements OwnerTransactionRunner
+        {
+            public ?string $mode = null;
+
+            /** @var list<array{string, int, string|null}> */
+            public array $trace = [];
+
+            public function __construct(private Connection $owner) {}
+
+            public function read(Connection $connection, OperationHandle $handle, ?CommandNamespace $namespace, Closure $read): mixed
+            {
+                return $this->run('read', $connection, $namespace, $read);
+            }
+
+            public function transaction(Connection $connection, OperationHandle $handle, ?CommandNamespace $namespace, Closure $write): mixed
+            {
+                return $this->run('transaction', $connection, $namespace, $write);
+            }
+
+            private function run(string $mode, Connection $db, ?CommandNamespace $namespace, Closure $work): mixed
+            {
+                $pdo = $db->getPdo();
+                expect($db)->toBe($this->owner)->and($db->transactionLevel())->toBe(0)->and($pdo->inTransaction())->toBeFalse();
+                $this->trace[] = [$mode, $db->transactionLevel(), $namespace?->commandType];
+                $this->mode = $mode;
+                try {
+                    return $db->transaction(function () use ($db, $pdo, $work): mixed {
+                        expect($db->transactionLevel())->toBe(1)->and($db->getPdo())->toBe($pdo)
+                            ->and($pdo->inTransaction())->toBeTrue()->and($db->scalar('show transaction_isolation'))->toBe('read committed');
+
+                        return $work();
+                    });
+                } finally {
+                    $this->mode = null;
+                    $this->trace[] = ['exit', $db->transactionLevel(), null];
+                    expect($db->transactionLevel())->toBe(0)->and($pdo->inTransaction())->toBeFalse();
+                }
+            }
+        };
+        $s->app->instance(OwnerTransactionRunner::class, $runner);
+        $s->app->forgetInstance(OwnerStorage::class);
+        $fault = 'insert outbox';
+        $db->listen(function (QueryExecuted $event) use (&$fault, $runner): void {
+            if (! preg_match('/"driver_a_(\w+)"/', $event->sql, $match)) {
+                return;
+            }
+            $entity = $match[1];
+            $operation = strtolower(explode(' ', $event->sql)[0]);
+            $mode = $operation === 'select' && ! str_contains($event->sql, 'for update') ? 'read' : 'transaction';
+            $runner->trace[] = [$operation.' '.$entity, $event->connection->transactionLevel(), $runner->mode];
+            expect($runner->mode)->toBe($mode)->and($event->connection->transactionLevel())->toBe(1);
+            if ($operation.' '.$entity === $fault) {
+                $fault = null;
+                throw new RuntimeException('Injected interruption');
+            }
+        });
+        $create = fn () => $s->posts->create($s->handle, $post, $command);
+        expect($create()->operation->problem)->toBe(ProblemCode::ProviderUnavailable)->and($fault)->toBeNull();
+        $count = fn (string $entity) => PgTarget::query($s->db->owner, 'SELECT count(*) FROM panel_a.driver_a_'.$entity)->fetchColumn();
+        expect($count('posts'))->toBe(0)->and($count('post_revisions'))->toBe(0);
+        $fault = 'select post_revisions';
+        expect($create()->operation->problem)->toBe(ProblemCode::ProviderUnavailable)->and($fault)->toBeNull()
+            ->and($count('posts'))->toBe(1)->and($count('post_revisions'))->toBe(1);
+        $terminal = fn () => PgTarget::query($s->db->owner, "SELECT xmin, id, revision, outcome FROM panel_a.driver_a_receipts WHERE outcome = 'confirmed' AND namespace LIKE '%/posts.create'")->fetchAll(PDO::FETCH_ASSOC);
+        $receipt = $terminal();
+        expect($receipt)->toHaveCount(1);
+        $s->fake->actors->actingAs(RuntimeScenario::actor(generation: '2'));
+        expect($s->posts->lookup($s->handle, $command->namespace, $command->key)?->operation->resource)->toBeNull();
+        $s->fake->actors->actingAs(RuntimeScenario::actor());
+        $recovered = $s->posts->lookup($s->handle, $command->namespace, $command->key);
+        expect($recovered?->isPublished())->toBeTrue()->and($recovered?->operation->revision?->value)->toBe(1)
+            ->and($create()->operation->toWire())->toBe($recovered?->operation->toWire())
+            ->and($terminal())->toBe($receipt)->and($count('posts'))->toBe(1)->and($count('post_revisions'))->toBe(1)
+            ->and($count('outbox'))->toBe(2)->and($db->transactionLevel())->toBe(0)
+            ->and(array_unique($s->target->levels))->toBe([0])->and(array_unique($s->authority->levels))->toBe([0])
+            ->and(array_unique($s->fence->captures))->toBe([0])->and(array_unique($s->fence->checks))->toBe([1]);
+        fwrite(STDERR, 'Owner callback trace '.json_encode($runner->trace, JSON_THROW_ON_ERROR).PHP_EOL);
     } finally {
         $s->cleanup();
     }

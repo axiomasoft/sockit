@@ -2,16 +2,20 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Connection;
 use Illuminate\Database\QueryException;
 use PHPUnit\Framework\Assert;
 use SocKit\Actors\Data\ActorContext;
 use SocKit\Actors\Enums\ContextProvenance;
 use SocKit\Configuration\Exceptions\InvalidConfigurationException;
 use SocKit\Errors\Enums\ProblemCode;
+use SocKit\Operations\Contracts\OwnerTransactionRunner;
 use SocKit\Operations\Data\CommandEnvelope;
+use SocKit\Operations\Data\OperationHandle;
 use SocKit\Operations\Data\OperationResult;
 use SocKit\Operations\Exceptions\InvalidOperationResultException;
 use SocKit\Operations\Internal\Receipts\ReceiptException;
+use SocKit\Support\Data\CommandNamespace;
 use SocKit\Support\Data\InstallationRef;
 use SocKit\Support\Data\PayloadDigest;
 use SocKit\Tests\Fixtures\Runtime\ReceiptScenario as Receipts;
@@ -206,6 +210,47 @@ it('propagates unrelated unique failures and rejects nested or non READ COMMITTE
         }
         expect($connection->transactionLevel())->toBe(0)->and($connection->scalar('SELECT 42'))->toBe(42);
         Receipts::counts(db: $db, effects: 1, receipts: 1);
+    } finally {
+        $db->cleanup();
+    }
+});
+
+it('recovers the terminal receipt through a locked callback after a lost runner response', function (): void {
+    $app = Runtime::app();
+    Runtime::trust($app);
+    $db = new RuntimeDatabase($app);
+    try {
+        Receipts::install($db);
+        $runner = new class implements OwnerTransactionRunner
+        {
+            public int $commits = 0;
+
+            public function read(Connection $connection, OperationHandle $handle, ?CommandNamespace $namespace, Closure $read): mixed
+            {
+                throw new LogicException('A locked receipt requires a write transaction');
+            }
+
+            public function transaction(Connection $connection, OperationHandle $handle, ?CommandNamespace $namespace, Closure $write): mixed
+            {
+                $result = $connection->transaction($write);
+                if (++$this->commits === 1) {
+                    throw new RuntimeException('Lost commit response');
+                }
+
+                return $result;
+            }
+        };
+        $app->instance(OwnerTransactionRunner::class, $runner);
+        $owner = Receipts::owner($app);
+        $ledger = Receipts::ledger($app);
+        $envelope = Receipts::envelope();
+        expect(fn () => $ledger->transaction($envelope, Receipts::TYPE, ['value' => 1], fn (string $id) => Receipts::effect($owner, $id)))->toThrow('Lost commit response');
+        $db->queries = [];
+        $result = $ledger->lookup($envelope, Receipts::TYPE, ['value' => 1]);
+        expect($result?->outcome->value)->toBe('confirmed')->and($runner->commits)->toBe(2)
+            ->and(strtolower(implode("\n", array_column($db->queries, 'sql'))))->toContain('for update')->not()->toContain('update "panel_a"')
+            ->and($db->capsule->getConnection('owner_a')->transactionLevel())->toBe(0);
+        Receipts::counts($db, 1, 1);
     } finally {
         $db->cleanup();
     }

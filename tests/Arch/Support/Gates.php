@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace SocKit\Tests\Arch\Support;
 
+use Closure;
+use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -17,6 +19,9 @@ use ReflectionMethod;
 use ReflectionNamedType;
 use ReflectionType;
 use ReflectionUnionType;
+use SocKit\Operations\Contracts\OwnerTransactionRunner;
+use SocKit\Operations\Data\OperationHandle;
+use SocKit\Support\Data\CommandNamespace;
 use Throwable;
 
 /**
@@ -268,7 +273,10 @@ final class Gates
                             continue;
                         }
                         $types = [$method->getReturnType()];
-                        foreach ($method->getParameters() as $parameter) {
+                        foreach ($method->getParameters() as $position => $parameter) {
+                            if ($position === 3 && self::ownerCallback($reflection->getName(), $method)) {
+                                continue;
+                            }
                             $types[] = $parameter->getType();
                         }
                         foreach ($types as $signature) {
@@ -293,6 +301,32 @@ final class Gates
         }
 
         return $violations;
+    }
+
+    /** Only the two host SQL callbacks may expose a Closure. Inherited methods stay checked. */
+    private static function ownerCallback(string $publicClass, ReflectionMethod $method): bool
+    {
+        $declaring = $method->getDeclaringClass();
+        if ($publicClass !== OwnerTransactionRunner::class || $declaring->getName() !== $publicClass || ! $declaring->isInterface()
+            || $declaring->getAttributes(Spi::class) === [] || $method->isStatic() || $method->returnsReference()
+            || (string) $method->getReturnType() !== 'mixed' || $method->getNumberOfParameters() !== 4) {
+            return false;
+        }
+        $work = match ($method->getName()) {
+            'read' => 'read',
+            'transaction' => 'write',
+            default => null,
+        };
+        $names = ['connection', 'handle', 'namespace', $work];
+        $types = [Connection::class, OperationHandle::class, '?'.CommandNamespace::class, Closure::class];
+        foreach ($method->getParameters() as $i => $parameter) {
+            if ($parameter->getName() !== $names[$i] || (string) $parameter->getType() !== $types[$i]
+                || $parameter->isOptional() || $parameter->isVariadic() || $parameter->isPassedByReference()) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /** @param Declaration $type */

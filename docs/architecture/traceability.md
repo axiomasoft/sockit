@@ -16,7 +16,7 @@
 | B8 | Self-contained reads; план, P1.11 | knowledge плана и P1 документы; проверка актуальности продолжается |
 | B9 | Детализация P1; план | Native items и проверки; P2+ детализируются отдельно |
 | B10 | Факты экосистемы; P1.11 | P1 practices с provenance, не свидетельство нового runtime |
-| B11 | Посты, реакции, feed, группы; P4/5 | P4.8/4.9 consumer evidence; optional P5 pending |
+| B11 | Посты, реакции, feed, группы; P4/5 | P4.8/4.9 и P5.7 fixture consumer evidence; P6 host pending |
 | B12 | Edufy и host policy; P1.7, P6 | P1 audience контракт/fixture; пилот P6 pending |
 | B13 | Idempotency, CAS, outbox, tombstones; P2/4/6 | P1 operation контракт/fixture; транзакционные сценарии pending |
 | B14 | Трассировка; P1.12, P9 | Эта матрица; release qualification P9 pending |
@@ -130,3 +130,17 @@ conformance and P9 release qualification remain pending. The executable record i
 ## P4 evidence и границы
 
 Исполняемые проверки P4 лежат в `tests/Feature/Social`, `tests/Integration/Social` и `tests/Integration/Groups`. Они подтверждают reactions consumer и части PANEL-01/05/06/07/08/09/11, а также сценарии SN-02/03/05/07–15 и PANEL-01/09/10, включая read-only parent. Это не закрывает каждое полное требование таблиц выше. P6 host qualification, P7/P8 внешние adapters и P9 erasure/retention/release остаются pending. [Рецепт API](../guide/social.md) описывает границы target fence и текущей приватности.
+
+## P5 evidence index
+
+| Item | Проверенное утверждение | Evidence |
+|---|---|---|
+| P5.1 | Optional module, ownership и schema | `tests/Arch/GroupsModuleBoundaryTest.php`, `tests/Integration/Groups/SchemaTest.php` |
+| P5.2 | Create/read/policy, guarded receipt | `tests/Unit/Groups/GroupCommandTest.php`, `tests/Integration/Groups/GroupOperationsTest.php` |
+| P5.3 | Membership transitions, subject consent и atomicity | `tests/Unit/Groups/MembershipTransitionsTest.php`, `tests/Integration/Groups/MembershipOperationsTest.php`, `tests/Integration/Groups/ConsentTest.php` |
+| P5.4 | Panel-scoped audience, management/content и fences | `tests/Integration/Groups/AudienceTest.php`, `tests/Integration/Groups/GroupSurfaceTest.php` |
+| P5.5 | PG contention, rollback, replay | `tests/Integration/Groups/ConcurrencyTest.php`, `tests/Integration/Groups/AtomicityTest.php`, `tests/Integration/Groups/ReplayTest.php` |
+| P5.6 | Установленный consumer и additive upgrade | `tests/Integration/Groups/GeneratedUpgradeTest.php`, `tests/Integration/Groups/GroupsConsumerTest.php` |
+| P5.7 | Groups с posts/reactions и current access | `tests/Integration/Groups/ContentRevocationTest.php`, `tests/Integration/Groups/GroupsConsumerTest.php` |
+
+P5 evidence находится в текущем source и тестовом наборе; удалённые фазовые логи не являются частью опубликованного дерева. P6 live host/testkit/pilot, P7 Forum adapter, P8 Chatom adapter и P9 erasure/retention/backup/release qualification остаются pending.

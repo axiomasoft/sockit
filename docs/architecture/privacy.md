@@ -48,3 +48,7 @@ SurfaceAudiencePolicy — host SPI (точные сигнатуры kernel-contr
 
 Edufy: panel edufy.community с собственными таблицами, surface kind edufy.class-feed и instance class:42. Host policy допускает текущего ученика/родителя класса 42; родитель получает read_only. Автор класса 42, выбывший из класса, не читает по авторству. Тот же actor ID другой инсталляции запрещён. Actor одновременно в классах 42 и 43 не может публиковать на surface 42 с аудиторией класса 43; unrelated group другого класса также запрещена, несмотря на меньший rank. Архив переводит любой разрешённый read в read_only.
 CRM: panels crm.public и crm.team для Article:42 имеют разные table/model maps и настройки reactions; SurfaceRef обязательно несёт panel, одинаковые kind/host IDs независимы. TargetResolver проверяет task/article visibility хоста без школьных моделей. Comments UI при необходимости обращается к владельцу Chatom отдельно; он не часть данной acceptance.
+
+## Groups в текущем runtime
+
+Active membership проверяется в контексте installation и панели вместе с текущим host admission и containment; pending, invited и left доступа не дают. Group content surface и ограничения локального consent fence описаны в [рецепте](../guide/groups.md). P5 проверяет fixture host, а не live host pilot.

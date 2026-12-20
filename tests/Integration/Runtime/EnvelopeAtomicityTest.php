@@ -110,7 +110,7 @@ it('rejects invalid runner work and restores the root transaction after failure'
         {
             public ?Closure $saved = null;
 
-            public function __construct(private string $fault, private PDO $other) {}
+            public function __construct(private readonly string $fault, private readonly PDO $other) {}
 
             public function read(Connection $connection, OperationHandle $handle, ?CommandNamespace $namespace, Closure $read): mixed
             {
@@ -226,7 +226,7 @@ it('recovers the selected connection after a runner swaps PDO without cleanup', 
         {
             private bool $first = true;
 
-            public function __construct(private PDO $other, private string $fault) {}
+            public function __construct(private readonly PDO $other, private readonly string $fault) {}
 
             public function read(Connection $connection, OperationHandle $handle, ?CommandNamespace $namespace, Closure $read): mixed
             {

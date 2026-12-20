@@ -319,14 +319,8 @@ final class Gates
         };
         $names = ['connection', 'handle', 'namespace', $work];
         $types = [Connection::class, OperationHandle::class, '?'.CommandNamespace::class, Closure::class];
-        foreach ($method->getParameters() as $i => $parameter) {
-            if ($parameter->getName() !== $names[$i] || (string) $parameter->getType() !== $types[$i]
-                || $parameter->isOptional() || $parameter->isVariadic() || $parameter->isPassedByReference()) {
-                return false;
-            }
-        }
 
-        return true;
+        return array_all($method->getParameters(), fn ($parameter, $i) => ! ($parameter->getName() !== $names[$i] || (string) $parameter->getType() !== $types[$i] || $parameter->isOptional() || $parameter->isVariadic() || $parameter->isPassedByReference()));
     }
 
     /** @param Declaration $type */

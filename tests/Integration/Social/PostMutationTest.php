@@ -363,7 +363,7 @@ it('recovers the exact published revision after an interrupted result read witho
             /** @var list<array{string, int, string|null}> */
             public array $trace = [];
 
-            public function __construct(private Connection $owner) {}
+            public function __construct(private readonly Connection $owner) {}
 
             public function read(Connection $connection, OperationHandle $handle, ?CommandNamespace $namespace, Closure $read): mixed
             {

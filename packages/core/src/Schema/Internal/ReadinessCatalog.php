@@ -31,6 +31,9 @@ final class ReadinessCatalog
                 ];
             }
         }
+        // PostgreSQL 18+ also represents NOT NULL in pg_constraint, including NOT VALID rows.
+        $namedNotNull = (int) SchemaValues::text($pdo->getAttribute(PDO::ATTR_SERVER_VERSION)) >= 18;
+        $enforced = $namedNotNull ? 'c.conenforced' : 'true';
         $pendingRls = [];
         foreach (SchemaValues::map($physical['entities']) as $entity => $value) {
             $spec = SchemaValues::map($value);
@@ -80,8 +83,12 @@ final class ReadinessCatalog
             $required = SchemaValues::map($spec['columns']);
             $model = SchemaValues::map($spec['model']);
             $primary = SchemaValues::map($spec['primary']);
+            $mandatory = [];
             foreach ($required as $name => $definition) {
                 $definition = SchemaValues::map($definition);
+                if ($namedNotNull && $definition['nullable'] === false) {
+                    $mandatory[$name] = true;
+                }
                 $column = $columns[$name] ?? null;
                 if ($column === null) {
                     $add('SCHEMA_COLUMN_MISSING', $table.'.'.$name);
@@ -122,12 +129,33 @@ final class ReadinessCatalog
                 $expected[SchemaValues::text($key['name'])] = 'FOREIGN KEY ('.SnapshotDdl::columns($key['columns']).') REFERENCES '.SnapshotDdl::qualified(schema: SchemaValues::text($key['schema']), table: SchemaValues::text($key['table'])).'('.SnapshotDdl::columns($key['references']).')'.$delete;
             }
             $actual = [];
-            foreach ($this->rows($pdo, 'SELECT conname, convalidated, condeferrable, condeferred, pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conrelid=to_regclass(?)', [$table]) as $constraint) {
+            $constraints = "SELECT c.conname, c.contype, c.convalidated, c.condeferrable, c.condeferred, {$enforced} AS enforced,
+                pg_get_constraintdef(c.oid) AS definition, a.attname AS required_column
+                FROM pg_constraint c LEFT JOIN pg_attribute a ON c.contype='n' AND a.attrelid=c.conrelid
+                AND c.conkey=ARRAY[a.attnum] AND a.attnum>0 AND NOT a.attisdropped
+                WHERE c.conrelid=to_regclass(?)";
+            foreach ($this->rows($pdo, $constraints, [$table]) as $constraint) {
                 $name = SchemaValues::text($constraint['conname']);
+                $valid = $constraint['convalidated'] === true && $constraint['enforced'] === true
+                    && $constraint['condeferrable'] === false && $constraint['condeferred'] === false;
+                if ($constraint['contype'] === 'n') {
+                    // Names are host-selected. Match exactly one live attribute of this table.
+                    $column = $constraint['required_column'];
+                    if (! $valid || ! is_string($column) || ! isset($mandatory[$column]) || ($columns[$column]['attnotnull'] ?? null) !== true) {
+                        $add('SCHEMA_CONSTRAINT_INCOMPATIBLE', $table.'.'.$name);
+                    } else {
+                        unset($mandatory[$column]);
+                    }
+
+                    continue;
+                }
                 $actual[$name] = true;
-                if (! isset($expected[$name]) || $constraint['convalidated'] !== true || $constraint['condeferrable'] !== false || $constraint['condeferred'] !== false || $this->expression($constraint['definition']) !== $this->expression($expected[$name])) {
+                if (! isset($expected[$name]) || ! $valid || $this->expression($constraint['definition']) !== $this->expression($expected[$name])) {
                     $add('SCHEMA_CONSTRAINT_INCOMPATIBLE', $table.'.'.$name);
                 }
+            }
+            foreach ($mandatory as $column => $_) {
+                $add('SCHEMA_CONSTRAINT_MISSING', $table.'.'.$column.' NOT NULL');
             }
             foreach (array_diff_key($expected, $actual) as $name => $_) {
                 $add('SCHEMA_CONSTRAINT_MISSING', $table.'.'.$name);

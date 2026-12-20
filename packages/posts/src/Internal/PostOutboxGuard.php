@@ -10,6 +10,7 @@ use SocKit\Audience\Data\AudienceSpec;
 use SocKit\Operations\Contracts\OutboxResourceGuard;
 use SocKit\Operations\Data\OutboxRecord;
 use SocKit\Operations\Data\ResourceContext;
+use SocKit\Operations\OperationHandles;
 use SocKit\Posts\Enums\PublicationState;
 use SocKit\Support\CanonicalJson;
 use SocKit\Support\Data\ActorRef;
@@ -33,15 +34,18 @@ final readonly class PostOutboxGuard implements OutboxResourceGuard
             return false;
         }
         $surfaceDigest = hash('sha256', CanonicalJson::encode($handle->surface->toWire()));
-        $row = $store->table($handle, 'posts')
-            ->where('id', $resource->id)
-            ->where($store->identity($handle))
-            ->where('surface_digest', $surfaceDigest)
-            ->first(['content_state', 'visibility', 'publication_state', 'revision', 'privacy_revision', 'audience', 'author_ref']);
-        if ($row === null) {
+        $columns = $this->app->make(OperationHandles::class)->readOwner($handle, static function () use ($store, $handle, $resource, $surfaceDigest): ?array {
+            $row = $store->table($handle, 'posts')
+                ->where('id', $resource->id)
+                ->where($store->identity($handle))
+                ->where('surface_digest', $surfaceDigest)
+                ->first(['content_state', 'visibility', 'publication_state', 'revision', 'privacy_revision', 'audience', 'author_ref']);
+
+            return $row === null ? null : $store->columns($row);
+        });
+        if ($columns === null) {
             return false;
         }
-        $columns = $store->columns($row);
         if (($columns['revision'] ?? null) !== $event->sourceRevision->value
             || ($columns['privacy_revision'] ?? null) !== $event->privacyRevision->value) {
             return false;

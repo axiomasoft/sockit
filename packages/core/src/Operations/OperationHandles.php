@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace SocKit\Operations;
 
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\ConnectionResolverInterface;
 use Packman\Attributes\Api;
+use Packman\Attributes\Internal;
 use SocKit\Actors\ActorContexts;
 use SocKit\Actors\Exceptions\ActorContextMismatchException;
 use SocKit\Audience\Data\AuthorizationDecision;
 use SocKit\Configuration\Exceptions\InvalidConfigurationException;
+use SocKit\Operations\Contracts\OwnerTransactionRunner;
 use SocKit\Operations\Data\OperationHandle;
 use SocKit\Operations\Internal\Storage\OwnerStorage;
 use SocKit\Operations\Internal\Storage\StorageBindingException;
@@ -31,7 +34,26 @@ final readonly class OperationHandles
     public static function configure(Application $app): void
     {
         $app->scopedIf(self::class);
-        $app->scopedIf(abstract: OwnerStorage::class, concrete: static fn (Application $app): OwnerStorage => new OwnerStorage(connections: $app->make(ConnectionResolverInterface::class), handles: $app->make(self::class)));
+        $app->scopedIf(abstract: OwnerStorage::class, concrete: static fn (Application $app): OwnerStorage => new OwnerStorage(connections: $app->make(ConnectionResolverInterface::class), handles: $app->make(self::class),
+            runner: $app->bound(OwnerTransactionRunner::class) ? $app->make(OwnerTransactionRunner::class) : null));
+    }
+
+    /** Execute a module's eager selection through the same owner boundary as kernel SQL.
+     * @template T
+     *
+     * @param callable(): T $read
+     * @return T */
+    #[Internal]
+    public function readOwner(OperationHandle $handle, callable $read, ?CommandNamespace $namespace = null): mixed
+    {
+        return $this->app->make(OwnerStorage::class)->forHandle($handle, $namespace)->read($read(...));
+    }
+
+    /** Local module SQL must use the exact connection already selected for this callback. */
+    #[Internal]
+    public function assertLocalOwner(OperationHandle $handle, ConnectionInterface $connection, bool $write = false): void
+    {
+        $this->app->make(OwnerStorage::class)->assertLocal($handle, $connection, $write);
     }
 
     /** Sample current target visibility outside transactions on every protected entry/replay. */

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Config\Repository;
+use Illuminate\Database\Connection;
 use Illuminate\Foundation\Application;
 use Illuminate\Support\Facades\DB;
 use SocKit\Audience\AudienceEvaluator;
@@ -21,9 +22,11 @@ use SocKit\Modules\Modules;
 use SocKit\Operations\Contracts\MutationAuthorityFence;
 use SocKit\Operations\Contracts\OutboxConsumer;
 use SocKit\Operations\Contracts\OutboxResourceGuard;
+use SocKit\Operations\Contracts\OwnerTransactionRunner;
 use SocKit\Operations\Data\CommandEnvelope;
 use SocKit\Operations\Data\DeliveryResult;
 use SocKit\Operations\Data\EventEnvelope;
+use SocKit\Operations\Data\OperationHandle;
 use SocKit\Operations\Data\OutboxRecord;
 use SocKit\Operations\Data\ResourceContext;
 use SocKit\Operations\Enums\ReplayMode;
@@ -71,7 +74,7 @@ use SocKit\Tests\Fixtures\Schema\SnapshotFixture;
 use SocKit\Tests\Integration\Support\PgTarget;
 use SocKit\Tests\Unit\Audience\Support\Scenario;
 
-it('relays posts.*, groups.*, and reactions.* events without quarantine and rejects forged or guard-denied cross-resource events', function (): void {
+it('relays posts.*, groups.*, and reactions.* events without quarantine and rejects forged or guard-denied cross-resource events', function (bool $bound): void {
     $delivered = [];
     $app = new Application;
     $app->instance('config', new Repository(['sockit' => [
@@ -99,6 +102,20 @@ it('relays posts.*, groups.*, and reactions.* events without quarantine and reje
             ],
         ],
     ]]));
+    if ($bound) {
+        $app->instance(OwnerTransactionRunner::class, new class implements OwnerTransactionRunner
+        {
+            public function read(Connection $connection, OperationHandle $handle, ?CommandNamespace $namespace, Closure $read): mixed
+            {
+                return $connection->transaction($read);
+            }
+
+            public function transaction(Connection $connection, OperationHandle $handle, ?CommandNamespace $namespace, Closure $write): mixed
+            {
+                return $connection->transaction($write);
+            }
+        });
+    }
     $app->register(SocKitServiceProvider::class);
     $app->register(PostsServiceProvider::class);
     $app->register(GroupsServiceProvider::class);
@@ -121,7 +138,8 @@ it('relays posts.*, groups.*, and reactions.* events without quarantine and reje
     $app->instance(ActionAuthorizer::class, $authority);
     $app->instance(MutationAuthorityFence::class, $fence);
 
-    $recordDelivery = static function (string $eventType) use (&$delivered): void {
+    $recordDelivery = static function (string $eventType) use (&$delivered, $connection): void {
+        expect($connection->transactionLevel())->toBe(0)->and($connection->getPdo()->inTransaction())->toBeFalse();
         $delivered[] = $eventType;
     };
     $app->bind(SqlInboxConsumer::class, static fn () => new readonly class($recordDelivery) implements OutboxConsumer
@@ -262,8 +280,14 @@ it('relays posts.*, groups.*, and reactions.* events without quarantine and reje
             ->and($forgedResults[0]->problem)->toBe(ProblemCode::ContentHidden);
 
         // Stale revision event for an edited post (rev 1 event when post is now at rev 2) is quarantined.
-        $appendPostEvent('posts.published', $postRef, 1, 1, $actorSpec);
+        $appendPostEvent('posts.published', $postRef, 1, 2, $actorSpec, hostPrivacy: 1);
         expect($relay->poll($handle)[0]->status)->toBe('quarantine');
+
+        // Matching content with an obsolete privacy revision cannot be delivered either.
+        $appendPostEvent('posts.published', $postRef, 2, 1, $actorSpec, hostPrivacy: 1);
+        $stale = $relay->poll($handle);
+        expect($stale[0]->status)->toBe('quarantine')->and($stale[0]->problem)->toBe(ProblemCode::ContentHidden)
+            ->and($delivered)->toBe(['posts.published', 'posts.edited', 'groups.created', 'reactions.added']);
 
         // Narrowing audience mismatch is quarantined even if sourceRevision matches.
         $otherActorSpec = AudienceSpec::direct(RuntimeScenario::actor('99')->actor ?? throw new RuntimeException('missing'));
@@ -378,4 +402,4 @@ it('relays posts.*, groups.*, and reactions.* events without quarantine and reje
         }
         $app->flush();
     }
-});
+})->with(['legacy' => false, 'runner' => true]);

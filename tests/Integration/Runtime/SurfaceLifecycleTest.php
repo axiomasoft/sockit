@@ -2,11 +2,19 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Connection;
 use PHPUnit\Framework\Assert;
+use SocKit\Actors\Enums\ContextProvenance;
 use SocKit\Configuration\Exceptions\InvalidConfigurationException;
 use SocKit\Errors\Enums\ProblemCode;
+use SocKit\Operations\Contracts\OwnerTransactionRunner;
+use SocKit\Operations\Data\OperationHandle;
+use SocKit\Operations\Internal\Envelope\WorkerRuntime;
+use SocKit\Operations\Internal\Storage\OwnerStorage;
 use SocKit\Operations\Internal\Storage\SurfaceInstances;
 use SocKit\Operations\Internal\Storage\SurfaceStateException;
+use SocKit\Operations\OperationHandles;
+use SocKit\Support\Data\CommandNamespace;
 use SocKit\Support\Data\Revision;
 use SocKit\Surfaces\Enums\SurfaceLifecycle;
 use SocKit\Tests\Fixtures\Runtime\RuntimeDatabase;
@@ -148,6 +156,53 @@ it('deletes an archived instance and rejects missing and regressing policy state
         $owner->transaction(fn () => $instances->transition(to: SurfaceLifecycle::Archived, expectedRevision: new Revision(2), sourceGeneration: new Revision(1), privacyGeneration: new Revision(2)));
         $deleted = $owner->transaction(fn () => $instances->transition(to: SurfaceLifecycle::Deleted, expectedRevision: new Revision(3), sourceGeneration: new Revision(2), privacyGeneration: new Revision(2)));
         expect($deleted->lifecycle)->toBe(SurfaceLifecycle::Deleted)->and($deleted->revision->value)->toBe(4)->and($owner->table('tombstones')->count())->toBe(1);
+    } finally {
+        $db->cleanup();
+    }
+});
+
+it('shares a scoped runner across surface lifecycle and rehydrated worker callbacks', function (): void {
+    $app = Runtime::app();
+    $fake = Runtime::trust($app);
+    $fake->actors->register(Runtime::actor());
+    $db = new RuntimeDatabase($app);
+    try {
+        Surfaces::install($db);
+        $runner = new class implements OwnerTransactionRunner
+        {
+            /** @var list<ContextProvenance> */
+            public array $samples = [];
+
+            public function read(Connection $connection, OperationHandle $handle, ?CommandNamespace $namespace, Closure $read): mixed
+            {
+                $this->samples[] = $handle->actor->provenance;
+
+                return $connection->transaction($read);
+            }
+
+            public function transaction(Connection $connection, OperationHandle $handle, ?CommandNamespace $namespace, Closure $write): mixed
+            {
+                $this->samples[] = $handle->actor->provenance;
+
+                return $connection->transaction($write);
+            }
+        };
+        $app->scoped(OwnerTransactionRunner::class, static fn () => $runner);
+        $owner = Surfaces::owner($app);
+        $instances = new SurfaceInstances($owner);
+        $created = $owner->transaction(function () use ($instances) {
+            expect($instances->current())->toBeNull();
+
+            return $instances->create(new Revision(1), new Revision(1));
+        });
+        expect($instances->current())->toEqual($created);
+        $actor = Runtime::actor()->actor ?? throw new RuntimeException('Missing actor');
+        $fake->actors->actingAs(Runtime::actor('8'));
+        $worker = WorkerRuntime::create($app, $actor);
+        $workerHandle = $worker->make(OperationHandles::class)->forSurface(Runtime::surface());
+        expect(new SurfaceInstances($worker->make(OwnerStorage::class)->forHandle($workerHandle))->current())->toEqual($created)
+            ->and($runner->samples)->toBe([ContextProvenance::Direct, ContextProvenance::Direct, ContextProvenance::Worker])
+            ->and($db->capsule->getConnection('owner_a')->transactionLevel())->toBe(0);
     } finally {
         $db->cleanup();
     }

@@ -18,7 +18,26 @@ use SocKit\Support\Data\CommandNamespace;
 final readonly class OwnerConnection
 {
     /** @param array<string, string> $tables */
-    public function __construct(private Connection $connection, private OperationHandles $handles, private OperationHandle $handle, private ?CommandNamespace $namespace, private array $tables, private string $prefix) {}
+    public function __construct(private OwnerStorage $storage, private Connection $connection, private OperationHandles $handles, private OperationHandle $handle, private ?CommandNamespace $namespace, private array $tables, private string $prefix) {}
+
+    /** @template T
+     * @param Closure(): T $callback
+     * @return T */
+    public function read(Closure $callback): mixed
+    {
+        $this->assertRouting();
+        if ($this->storage->runner === null) {
+            return $callback();
+        }
+        if ($this->connection->transactionLevel() !== 0) {
+            // Lifecycle sampling also runs inside the existing receipt transaction.
+            $this->requireTransaction();
+
+            return $callback();
+        }
+
+        return $this->storage->run($this->connection, $this->handle, $this->namespace, false, $callback);
+    }
 
     /** @template T
      * @param Closure(self): T $callback
@@ -29,6 +48,9 @@ final readonly class OwnerConnection
             throw new InvalidConfigurationException(message: 'An operation requires its own owner transaction', detail: ['panel' => $this->handle->surface->panel->value, 'key' => 'transaction']);
         }
         $this->assertRouting();
+        if ($this->storage->runner !== null) {
+            return $this->storage->run($this->connection, $this->handle, $this->namespace, true, fn () => $callback($this));
+        }
         $this->handles->assertCurrent(handle: $this->handle, namespace: $this->namespace);
 
         $this->connection->beginTransaction();
@@ -50,6 +72,7 @@ final readonly class OwnerConnection
     public function table(string $entity): Builder
     {
         $this->assertRouting();
+        $this->storage->assertLocal($this->handle, $this->connection);
         if (! isset($this->tables[$entity])) {
             throw new InvalidConfigurationException(message: 'Unknown kernel entity', detail: ['panel' => $this->handle->surface->panel->value, 'key' => 'tables.'.$entity]);
         }
@@ -86,6 +109,7 @@ final readonly class OwnerConnection
     public function requireTransaction(): void
     {
         $this->assertRouting();
+        $this->storage->assertLocal($this->handle, $this->connection, write: true);
         if ($this->connection->transactionLevel() !== 1) {
             throw new InvalidConfigurationException(message: 'Surface storage requires its own active owner transaction', detail: ['key' => 'transaction']);
         }

@@ -116,17 +116,19 @@ final readonly class OutboxStore
      * @return list<array<string, mixed>> */
     public function projectionEvents(int $limit): array
     {
-        $rows = $this->query()->orderBy('event_id')->limit($limit)->get();
-        $events = [];
-        foreach ($rows as $row) {
-            $wire = $this->object(json_decode($this->text($row->envelope), true, flags: JSON_THROW_ON_ERROR));
-            if (($wire['digest'] ?? null) !== $row->digest || ($wire['event_id'] ?? null) !== $row->event_id || ($wire['source_generation'] ?? null) !== $row->source_generation) {
-                throw new OutboxException(ProblemCode::EventIdentityConflict);
+        return $this->owner->read(function () use ($limit): array {
+            $rows = $this->query()->orderBy('event_id')->limit($limit)->get();
+            $events = [];
+            foreach ($rows as $row) {
+                $wire = $this->object(json_decode($this->text($row->envelope), true, flags: JSON_THROW_ON_ERROR));
+                if (($wire['digest'] ?? null) !== $row->digest || ($wire['event_id'] ?? null) !== $row->event_id || ($wire['source_generation'] ?? null) !== $row->source_generation) {
+                    throw new OutboxException(ProblemCode::EventIdentityConflict);
+                }
+                $events[] = $wire;
             }
-            $events[] = $wire;
-        }
 
-        return $events;
+            return $events;
+        });
     }
 
     private function query(): Builder

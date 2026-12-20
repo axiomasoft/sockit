@@ -2,12 +2,18 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Connection;
+use Illuminate\Database\Events\QueryExecuted;
 use SocKit\Audience\Data\AudienceSpec;
 use SocKit\Errors\Exceptions\SocKitException;
+use SocKit\Operations\Contracts\OwnerTransactionRunner;
+use SocKit\Operations\Data\OperationHandle;
+use SocKit\Operations\Internal\Storage\OwnerStorage;
 use SocKit\Operations\OperationHandles;
 use SocKit\Posts\Contracts\ContentSafety;
 use SocKit\Posts\Enums\SafetyDecision;
 use SocKit\Reactions\Data\ReactionQuery;
+use SocKit\Support\Data\CommandNamespace;
 use SocKit\Support\Data\HostEntityRef;
 use SocKit\Support\Data\ResourceRef;
 use SocKit\Support\Data\Revision;
@@ -323,6 +329,53 @@ it('still expires access and invalidates post receipts when stable host privacy 
             $s->connection()->table('panel_a.envelope_targets')->where('id', '42')->update(['privacy' => 1, 'generation' => '1']);
         }
         expect($f->counts())->toBe(['members' => 1, 'active' => 1, 'count' => 1, 'receipts' => 1, 'outbox' => 1]);
+    } finally {
+        $s->cleanup();
+    }
+});
+
+it('reads a post target inside a short callback and fences its row inside the reaction write', function (): void {
+    $fixture = new PostReactionScenario;
+    $s = $fixture->s;
+    try {
+        $target = $fixture->target($fixture->create());
+        $runner = new class implements OwnerTransactionRunner
+        {
+            public ?string $mode = null;
+
+            public function read(Connection $connection, OperationHandle $handle, ?CommandNamespace $namespace, Closure $read): mixed
+            {
+                $this->mode = 'read';
+                try {
+                    return $connection->transaction($read);
+                } finally {
+                    $this->mode = null;
+                }
+            }
+
+            public function transaction(Connection $connection, OperationHandle $handle, ?CommandNamespace $namespace, Closure $write): mixed
+            {
+                $this->mode = 'transaction';
+                try {
+                    return $connection->transaction($write);
+                } finally {
+                    $this->mode = null;
+                }
+            }
+        };
+        $s->app->instance(OwnerTransactionRunner::class, $runner);
+        $s->app->forgetInstance(OwnerStorage::class);
+        $rows = [];
+        $s->connection()->listen(function (QueryExecuted $event) use (&$rows, $runner): void {
+            if (str_contains($event->sql, '"driver_a_posts"')) {
+                $rows[] = [$runner->mode, $event->connection->transactionLevel(), str_contains($event->sql, 'for update')];
+            }
+        });
+        expect($fixture->add($target)->isSuccess())->toBeTrue()
+            ->and($rows)->toContain(['read', 1, false], ['transaction', 1, true])
+            ->and(array_unique($s->target->levels))->toBe([0])
+            ->and(array_unique($s->authority->levels))->toBe([0])
+            ->and($s->connection()->transactionLevel())->toBe(0);
     } finally {
         $s->cleanup();
     }

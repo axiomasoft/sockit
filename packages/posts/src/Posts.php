@@ -81,7 +81,7 @@ final readonly class Posts
             return new PostResult(OperationResult::rejected(ProblemCode::PayloadInvalid), null);
         }
 
-        return $this->result($handle, $this->operations->execute(handle: $handle, command: $command, mutation: new PostLifecycleMutation($this->app, $transition)));
+        return $this->result($handle, $command->namespace, $this->operations->execute(handle: $handle, command: $command, mutation: new PostLifecycleMutation($this->app, $transition)));
     }
 
     /** Current hard guards, stored audience, publication and safety protect every historical body too. */
@@ -237,7 +237,7 @@ final readonly class Posts
                 return new PostResult(OperationResult::rejected(ProblemCode::PayloadInvalid), null);
             }
 
-            return $this->result($handle, $this->operations->execute(handle: $handle, command: $command, mutation: new PostEraseMutation($this->app, $resource)));
+            return $this->result($handle, $command->namespace, $this->operations->execute(handle: $handle, command: $command, mutation: new PostEraseMutation($this->app, $resource)));
         } catch (\Throwable $error) {
             return new PostResult(OperationResult::rejected($error instanceof ProvidesProblem ? $error->problem() : ProblemCode::ProviderUnavailable), null);
         }
@@ -266,7 +266,7 @@ final readonly class Posts
             }
             $result = $this->operations->lookup(handle: $handle, namespace: $namespace, key: $key);
 
-            return $result === null ? null : $this->result($handle, $result);
+            return $result === null ? null : $this->result($handle, $namespace, $result);
         } catch (\Throwable $error) {
             return new PostResult(OperationResult::rejected($error instanceof ProvidesProblem ? $error->problem() : ProblemCode::ProviderUnavailable), null);
         }
@@ -279,20 +279,20 @@ final readonly class Posts
                 return new PostResult(OperationResult::rejected(ProblemCode::PayloadInvalid), null);
             }
 
-            return $this->result($handle, $this->operations->execute(handle: $handle, command: $command, mutation: new PostMutation(app: $this->app, post: $post)));
+            return $this->result($handle, $command->namespace, $this->operations->execute(handle: $handle, command: $command, mutation: new PostMutation(app: $this->app, post: $post)));
         } catch (\Throwable $error) {
             return new PostResult(OperationResult::rejected($error instanceof ProvidesProblem ? $error->problem() : ProblemCode::ProviderUnavailable), null);
         }
     }
 
-    private function result(OperationHandle $handle, OperationResult $result): PostResult
+    private function result(OperationHandle $handle, CommandNamespace $namespace, OperationResult $result): PostResult
     {
         if (! $result->isSuccess() || $result->resource === null || $result->revision === null) {
             return new PostResult($result, null);
         }
         // Return the publication state of the acknowledged revision, never substitute the latest edit.
         $store = new PostStore($this->app);
-        $row = $store->table($handle, 'post_revisions')->where('post_id', $result->resource->id)->where('revision', $result->revision->value)->first();
+        $row = $store->revisionRow($handle, $result->resource, $result->revision, $namespace);
         if ($row === null) {
             return new PostResult(OperationResult::rejected(ProblemCode::ProviderUnavailable), null);
         }

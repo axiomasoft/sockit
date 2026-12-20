@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use SocKit\Tests\Arch\Support\Gates;
 use SocKit\Tests\Arch\Support\SourceScanner;
+use Symfony\Component\Process\Process;
 
 it('A9 accepts the real core tree', function (): void {
     expect(Gates::signatures(SourceScanner::php('packages/core/src')))->toBe([]);
@@ -88,3 +89,38 @@ it('F3 still rejects composed Internal parents and explicit forbidden types on t
         expect($violation['gate'])->toBe('A9');
     }
 });
+
+it('A9 limits owner callbacks to the exact declared SPI parameters', function (string $from, string $to, int $violations): void {
+    // Each mutation needs a fresh PHP process so the real interface cannot mask a forged declaration.
+    $source = SourceScanner::read('packages/core/src/Operations/Contracts/OwnerTransactionRunner.php');
+    $fixture = tempnam(sys_get_temp_dir(), 'sockit-a9-');
+    if ($fixture === false) {
+        throw new RuntimeException('Cannot create A9 signature fixture');
+    }
+    try {
+        $changed = str_replace($from, $to, $source);
+        expect($changed)->not->toBe($source);
+        file_put_contents($fixture, $changed);
+        $probe = new Process([PHP_BINARY, '-r', <<<'PROBE'
+            require 'vendor/autoload.php';
+            require $argv[1];
+            echo json_encode(SocKit\Tests\Arch\Support\Gates::signatures([$argv[1]]), JSON_THROW_ON_ERROR);
+            PROBE, $fixture]);
+        $probe->mustRun();
+        $output = $probe->getOutput();
+        expect(json_decode($output, true, flags: JSON_THROW_ON_ERROR))->toHaveCount($violations);
+        expect(substr_count($output, 'exposes Closure'))->toBe($violations);
+    } finally {
+        unlink($fixture);
+    }
+})->with([
+    'another argument' => ['?CommandNamespace $namespace, Closure $read', 'Closure $read, ?CommandNamespace $namespace', 1],
+    'different connection type' => ['Connection $connection', 'object $connection', 2],
+    'nullable callback' => ['Closure $write', '?Closure $write', 1],
+    'union callback' => ['Closure $read', 'Closure|string $read', 1],
+    'return type' => ['Closure $write): mixed', 'Closure $write): Closure', 2],
+    'another SPI' => ['interface OwnerTransactionRunner', 'interface OtherRunner', 2],
+    'another method' => ['function read(', 'function deferred(', 1],
+    'another parameter name' => ['Closure $write', 'Closure $callback', 1],
+    'by reference' => ['Closure $read', 'Closure &$read', 1],
+]);
